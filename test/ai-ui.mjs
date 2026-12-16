@@ -17,6 +17,7 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head>
 <body><button data-testid="SideNav_AccountSwitcher_Button">@me</button></body></html>`;
 
 let request = null;
+let requests = 0;
 const server = http.createServer((req, res) => {
   let raw = '';
   req.on('data', (chunk) => (raw += chunk));
@@ -26,6 +27,7 @@ const server = http.createServer((req, res) => {
       body = JSON.parse(raw || '{}');
     } catch {}
     request = { url: req.url, headers: req.headers, body };
+    requests++;
     const user = (body.messages || []).find((m) => m.role === 'user')?.content || '';
     const itemsText = user.slice(user.indexOf('['));
     let items = [];
@@ -164,12 +166,36 @@ try {
   await page.locator('#x-rewind .card .name', { hasText: 'Bob' }).waitFor();
   await page.locator('#x-rewind [data-act="ai-tags"]').waitFor();
   await waitFor(() => page.locator('#x-rewind [data-act="ai-tags"]').isEnabled());
-  await page.locator('#x-rewind [data-act="ai-tags"]').click();
 
   const storedFollowing = async () =>
     (await sw.evaluate(() => chrome.storage.local.get('rw:42:following')))['rw:42:following'] || [];
+
+  // Records captured before the bio parser store no bioKnown flag. AI Tags
+  // must stop and ask for one Auto-Sync instead of calling the model with an
+  // empty bio.
+  const beforeGuard = requests;
+  await page.locator('#x-rewind [data-act="ai-tags"]').click();
+  await page.locator('#x-rewind .status-banner.error', { hasText: 'Profile bios are missing' }).waitFor();
+  await page.waitForTimeout(200);
+  assert.equal(requests, beforeGuard, 'AI must not be called while bios are unknown');
+  assert.equal((await storedFollowing())[0].ai, undefined);
+
+  // Auto-Sync (or a live Following capture) marks the bio as loaded.
+  await sw.evaluate(async () => {
+    const key = 'rw:42:following';
+    const got = await chrome.storage.local.get(key);
+    const list = got[key] || [];
+    if (list[0]) list[0].bioKnown = true;
+    await chrome.storage.local.set({ [key]: list });
+  });
+  await page.waitForTimeout(400);
+
+  await page.locator('#x-rewind [data-act="ai-tags"]').click();
   await waitFor(async () => (await storedFollowing())[0]?.ai);
 
+  const system = request.body.messages.find((m) => m.role === 'system')?.content || '';
+  assert.ok(system.includes('from this exact list'), 'following prompt must constrain tags to the fixed list');
+  assert.ok(system.includes('Machine Learning'));
   const followingBody = request.body.messages.find((m) => m.role === 'user')?.content || '';
   assert.ok(followingBody.includes('"bio":"builds databases"'), 'the account bio must reach the AI');
   assert.ok(followingBody.includes('"handle":"bob"'));
@@ -177,12 +203,13 @@ try {
   assert.ok(!followingBody.includes('following private'), 'the user note must not be sent');
   assert.ok(!followingBody.includes('friend'), 'user tags must not be sent');
   const savedFollowing = (await storedFollowing())[0];
-  assert.deepEqual(savedFollowing.ai.tags, ['AI', 'topic']);
+  assert.deepEqual(savedFollowing.ai.tags, ['AI'], 'off-list tags are dropped for following');
   assert.deepEqual(savedFollowing.tags, ['friend']);
   assert.equal(savedFollowing.note, 'following private');
 
   assert.deepEqual(errors, []);
   console.log('ok  opt-in AI tags use only public fields, persist, render, and load in settings');
+  console.log('ok  AI Tags blocks on unknown bios and follows the fixed 31-tag vocabulary');
 } finally {
   await ctx.close();
   server.close();

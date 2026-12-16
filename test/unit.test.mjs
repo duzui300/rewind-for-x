@@ -188,13 +188,15 @@ test('graphql.parseFollowingResponse extracts users, mutual status, and cursor s
     },
   };
 
-  const { users, cursor } = graphql.parseFollowingResponse(payload);
+  const { users, cursor, owner } = graphql.parseFollowingResponse(payload);
   assert.equal(cursor, 'FOLLOW_CURSOR_2');
   assert.equal(users.length, 1);
   assert.equal(users[0].userId, '777');
   assert.equal(users[0].handle, 'karpathy');
   assert.equal(users[0].followsYou, true);
   assert.equal(users[0].bio, 'AI educator');
+  assert.equal(users[0].bioKnown, true);
+  assert.equal(owner, null, 'a timeline-only response has no owner block');
 
   assert.deepEqual(graphql.parseFollowingResponse(null), { users: [], cursor: null, owner: null });
 });
@@ -206,6 +208,93 @@ test('graphql.extractUserFields reads profile_bio when legacy.description is abs
     profile_bio: { description: 'bio from profile_bio' },
   });
   assert.equal(user.bio, 'bio from profile_bio');
+  assert.equal(user.bioKnown, true);
+});
+
+test('graphql.parseFollowingResponse reads bios from the current profile_bio payload with no legacy blob', () => {
+  const payload = {
+    data: {
+      user: {
+        result: {
+          rest_id: '42',
+          core: { screen_name: 'me' },
+          timeline: {
+            timeline: {
+              instructions: [
+                {
+                  entries: [
+                    {
+                      content: {
+                        itemContent: {
+                          user_results: {
+                            result: {
+                              __typename: 'User',
+                              rest_id: '321',
+                              core: { screen_name: 'modernowner', name: 'Modern Owner' },
+                              profile_bio: { description: 'writes about databases' },
+                              relationship_perspectives: { followed_by: false },
+                              avatar: { image_url: 'https://pbs.twimg.com/a.jpg' },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  };
+  const { users, owner } = graphql.parseFollowingResponse(payload);
+  assert.deepEqual(owner, { userId: '42', handle: 'me' });
+  assert.equal(users.length, 1);
+  assert.equal(users[0].handle, 'modernowner');
+  assert.equal(users[0].bio, 'writes about databases');
+  assert.equal(users[0].bioKnown, true);
+  assert.equal(users[0].followsYou, false);
+});
+
+test('graphql.extractUserFields marks an empty profile_bio as known and a missing profile as unknown', () => {
+  const empty = graphql.extractUserFields({
+    rest_id: '10',
+    core: { screen_name: 'nobio', name: 'No Bio' },
+    profile_bio: {},
+  });
+  assert.equal(empty.bio, '');
+  assert.equal(empty.bioKnown, true);
+
+  const bare = graphql.extractUserFields({
+    rest_id: '11',
+    core: { screen_name: 'bare', name: 'Bare' },
+  });
+  assert.equal(bare.bio, '');
+  assert.equal(bare.bioKnown, false);
+});
+
+test('store replaces a known bio even when the new value is empty, but keeps the last bio when a payload omits it', () => {
+  const s = storeMod.createStore();
+  s.upsertFollowing({ userId: '1', handle: 'bob', name: 'Bob', bio: 'Click to Follow bob', bioKnown: true }, 1000);
+  assert.equal(s.following.get('bob').bio, 'Click to Follow bob');
+
+  // A payload that carries the bio field wins, empty strings included.
+  s.upsertFollowing({ userId: '1', handle: 'bob', name: 'Bob', bio: '', bioKnown: true }, 2000);
+  assert.equal(s.following.get('bob').bio, '');
+  assert.equal(s.following.get('bob').bioKnown, true);
+
+  // A payload with no bio field keeps what was stored.
+  s.upsertFollowing({ userId: '1', handle: 'bob', name: 'Bob', bio: 'builds databases', bioKnown: true }, 3000);
+  s.upsertFollowing({ userId: '1', handle: 'bob', name: 'Bob' }, 4000);
+  assert.equal(s.following.get('bob').bio, 'builds databases');
+  assert.equal(s.following.get('bob').bioKnown, true);
+
+  // Text without the flag is kept for display/search but does not count as
+  // loaded until a parser that reads the bio field confirms it.
+  s.upsertFollowing({ userId: '2', handle: 'carol', name: 'Carol', bio: 'writes code' }, 5000);
+  assert.equal(s.following.get('carol').bio, 'writes code');
+  assert.equal(s.following.get('carol').bioKnown, false);
 });
 
 test('store isolates bookmarks and following from 3000-item history FIFO eviction and preserves tags/notes on re-sync', () => {

@@ -58,6 +58,13 @@
   const ACCOUNT = repo.normAccount(ME);
   let selfHandle = selfHandleFromDom();
 
+  function followingTargetsSelf(vars) {
+    if (!vars || typeof vars !== 'object') return false;
+    if (vars.userId != null && String(vars.userId) !== '') return String(vars.userId) === String(ME);
+    const handle = repo.keyOfHandle(vars.screenName || '');
+    return !!handle && !!selfHandle && handle === selfHandle;
+  }
+
   function buildHeaders(contentType) {
     const h = {
       authorization: observed.auth || PUBLIC_BEARER,
@@ -149,31 +156,38 @@
       const vars = { ...(tmpl.variables || {}), count: 40 };
       if (op === 'Following') {
         if (!ME) return { ok: false, status: 401, error: 'Sign in to X to sync Following.' };
-        if ('userId' in vars || !('screenName' in vars)) vars.userId = ME;
+        // Following takes a numeric userId. Always target the signed-in
+        // account so a stale template cannot fetch someone else's list.
+        vars.userId = ME;
         if ('screenName' in vars) {
-          if (!selfHandle) {
-            return {
-              ok: false,
-              status: 0,
-              error: 'Open your own Following page once to identify your account.',
-            };
-          }
-          vars.screenName = selfHandle;
+          if (selfHandle) vars.screenName = selfHandle;
+          else delete vars.screenName;
         }
       }
       if (payload?.cursor) vars.cursor = payload.cursor;
       else delete vars.cursor;
 
-      const u = new URL(`${ORIGIN}/i/api/graphql/${tmpl.queryId}/${op}`);
-      u.searchParams.set('variables', JSON.stringify(vars));
-      u.searchParams.set('features', JSON.stringify(tmpl.features));
-
-      const res = await fetch(u.href, {
-        method: 'GET',
-        credentials: 'include',
-        headers: buildHeaders(),
-        signal,
-      });
+      const path = `${ORIGIN}/i/api/graphql/${tmpl.queryId}/${op}`;
+      let res;
+      if (String(tmpl.method || 'GET').toUpperCase() === 'POST') {
+        res = await fetch(path, {
+          method: 'POST',
+          credentials: 'include',
+          headers: buildHeaders('application/json'),
+          body: JSON.stringify({ variables: vars, features: tmpl.features, queryId: tmpl.queryId }),
+          signal,
+        });
+      } else {
+        const u = new URL(path);
+        u.searchParams.set('variables', JSON.stringify(vars));
+        u.searchParams.set('features', JSON.stringify(tmpl.features));
+        res = await fetch(u.href, {
+          method: 'GET',
+          credentials: 'include',
+          headers: buildHeaders(),
+          signal,
+        });
+      }
       const json = await res.json().catch(() => null);
       return actionsMod.evaluateGraphqlResponse(res.status, json, op);
     }
@@ -204,9 +218,13 @@
           updateTabBadges();
         }
       } else if (msg.op === 'Following') {
+        if (!ME || !followingTargetsSelf(msg.variables)) return;
         const parsed = graphql.parseFollowingResponse(msg.data);
-        if (!ME || !parsed.owner || String(parsed.owner.userId) !== String(ME)) return;
-        if (parsed.owner.handle) {
+        const ownerId = String(parsed.owner?.userId || '');
+        const ownerHandle = repo.keyOfHandle(parsed.owner?.handle || '');
+        if (ownerId && ownerId !== String(ME)) return;
+        if (!ownerId && ownerHandle && selfHandle && ownerHandle !== selfHandle) return;
+        if (parsed.owner?.handle) {
           const nextHandle = repo.keyOfHandle(parsed.owner.handle);
           if (nextHandle && nextHandle !== selfHandle) {
             selfHandle = nextHandle;
@@ -585,6 +603,11 @@
 
   const AI_MAX_ITEMS = 200;
   const AI_CHUNK_SIZE = { following: 20, bookmarks: 10 };
+  // Bump when the following parser starts reading a field that older records
+  // never stored. The first launch after an upgrade resets the Following sync
+  // cursor so Auto-Sync fetches from the top and backfills the field.
+  const FOLLOWING_SCHEMA_VERSION = 2;
+  const FOLLOWING_TAG_VERSION = 2;
 
   const AI_ERROR_KEYS = {
     no_key: 'aiErrNoKey',
@@ -678,6 +701,17 @@
     const total = items.length;
     const chunkSize = AI_CHUNK_SIZE[kind];
     const progressKey = capped ? 'aiRunningCapped' : 'aiRunning';
+
+    // Records captured before FOLLOWING_SCHEMA_VERSION have no bio yet.
+    // Tagging them would ignore the bio and waste an AI call, so ask for the
+    // one-time backfill first.
+    const unknownBio =
+      kind === 'following' ? items.filter((u) => u.bioKnown !== true).length : 0;
+    if (unknownBio > 0) {
+      bannerMsg = { kind: 'error', text: t('aiBioMissing', unknownBio), cancellable: false };
+      renderBanner();
+      return;
+    }
 
     aiRunning = true;
     aiAbortReq = false;
@@ -840,7 +874,22 @@
           nextCursor = parsed.cursor;
         } else {
           const parsed = graphql.parseFollowingResponse(res.data);
-          if (!ME || !parsed.owner || String(parsed.owner.userId) !== String(ME)) {
+          const result = res.data?.data?.user?.result;
+          const hasTimeline = Boolean(result?.timeline?.timeline || result?.timeline_v2?.timeline);
+          if (!hasTimeline) {
+            outcome = 'error';
+            bannerMsg = { kind: 'error', text: t('syncBadFollowing'), cancellable: false };
+            break;
+          }
+          const ownerId = String(parsed.owner?.userId || '');
+          const ownerHandle = repo.keyOfHandle(parsed.owner?.handle || '');
+          // Current Following responses have no owner block, only a timeline.
+          // The request itself was forced to the signed-in userId, so reject
+          // only an explicit and different owner.
+          const wrongOwner =
+            (ownerId && ownerId !== String(ME)) ||
+            (!ownerId && ownerHandle && selfHandle && ownerHandle !== selfHandle);
+          if (!ME || wrongOwner) {
             outcome = 'error';
             bannerMsg = {
               kind: 'error',
@@ -849,7 +898,7 @@
             };
             break;
           }
-          if (parsed.owner.handle) {
+          if (parsed.owner?.handle) {
             const nextHandle = repo.keyOfHandle(parsed.owner.handle);
             if (nextHandle && nextHandle !== selfHandle) {
               selfHandle = nextHandle;
@@ -2011,6 +2060,8 @@
       'ocr',
       'ocrOn',
       'ocrState',
+      'followingSchema',
+      'followingTagVersion',
       cursorStorageKey,
     ])
     .then((s) => {
@@ -2036,6 +2087,31 @@
       ocrState = s.ocrState || null;
       cursors = s[cursorStorageKey] || {};
       ready = true;
+
+      // Older records never stored bioKnown, so force one full Following sync
+      // after this upgrade; a saved cursor would otherwise skip their pages.
+      if (s.followingSchema !== FOLLOWING_SCHEMA_VERSION) {
+        chrome.storage.local
+          .set({ followingSchema: FOLLOWING_SCHEMA_VERSION })
+          .catch(() => {});
+        if (cursors.Following) {
+          delete cursors.Following;
+          saveCursors();
+        }
+      }
+
+      // Collapse free-form AI tags from older runs onto the fixed vocabulary.
+      if (s.followingTagVersion !== FOLLOWING_TAG_VERSION) {
+        for (const u of store.following.values()) {
+          if (!u.ai?.tags?.length) continue;
+          const tags = shared.canonicalFollowingTags(u.ai.tags);
+          if (JSON.stringify(tags) === JSON.stringify(u.ai.tags)) continue;
+          store.setFollowingAI(u.handle, { tags, summary: u.ai.summary, at: u.ai.at });
+        }
+        chrome.storage.local
+          .set({ followingTagVersion: FOLLOWING_TAG_VERSION })
+          .catch(() => {});
+      }
 
       if (
         !hasAccount &&

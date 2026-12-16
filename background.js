@@ -1,7 +1,7 @@
 // Toolbar icon (or Alt+Shift+R): toggle the drawer on an x.com tab; anywhere
 // else, or on an x.com tab opened before the extension was installed, open
 // the home timeline.
-if (typeof importScripts === 'function') importScripts('src/repo.js', 'src/ai.js');
+if (typeof importScripts === 'function') importScripts('src/shared.js', 'src/repo.js', 'src/ai.js');
 const repo =
   (typeof globalThis !== 'undefined' && globalThis.RewindXM?.repo) ||
   (typeof require === 'function' ? require('./src/repo.js') : null);

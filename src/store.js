@@ -287,12 +287,23 @@
           }
         }
       }
+      // A payload that carried the bio field wins, even when the bio is empty:
+      // that is how stale "Click to Follow" text gets cleared. A payload that
+      // omitted the bio keeps the last known value. bioKnown is the authority:
+      // text without it may be stale and does not count as loaded for AI tags.
+      const incomingBioKnown = user.bioKnown === true;
+      const nextBioKnown = incomingBioKnown || Boolean(prev?.bioKnown);
+      const nextBio =
+        incomingBioKnown || (typeof user.bio === 'string' && user.bio !== '')
+          ? String(user.bio || '')
+          : prev?.bio || '';
       const next = {
         userId: String(user.userId || prev?.userId || ''),
         handle: user.handle.replace(/^@/, ''),
         name: user.name || prev?.name || user.handle,
         avatar: user.avatar || prev?.avatar || '',
-        bio: user.bio !== undefined && user.bio !== '' ? user.bio : prev?.bio || '',
+        bio: nextBio,
+        bioKnown: nextBioKnown,
         followsYou:
           typeof user.followsYou === 'boolean'
             ? user.followsYou

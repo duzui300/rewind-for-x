@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const ai = require('../src/ai.js');
+const shared = require('../src/shared.js');
 
 const jsonResponse = (obj, status = 200) => ({
   ok: status >= 200 && status < 300,
@@ -81,6 +82,13 @@ test('buildPrompt includes only public fields and truncates long text', () => {
   assert.ok(following.system.includes('bio is the main signal'));
   assert.ok(following.system.includes('Do not mention missing fields'));
   assert.ok(following.system.includes('{"items":[{"id"'));
+  assert.ok(following.system.includes('from this exact list'));
+  assert.ok(following.system.includes('Tags are fixed English labels'));
+  for (const tag of shared.FOLLOWING_TAGS) {
+    assert.ok(following.system.includes(tag), `prompt must offer ${tag}`);
+  }
+  assert.equal(shared.FOLLOWING_TAGS.length, 31);
+  assert.equal(new Set(shared.FOLLOWING_TAGS.map((t) => t.toLowerCase())).size, 31);
 
   const longText = 'a'.repeat(2000);
   const bookmarks = ai.buildPrompt(
@@ -110,6 +118,7 @@ test('buildPrompt includes only public fields and truncates long text', () => {
   assert.ok(bookmarks.system.includes('Simplified Chinese'));
   assert.ok(bookmarks.system.includes('Do not mention a bio'));
   assert.ok(!bookmarks.system.includes('bio is the main signal'));
+  assert.ok(!bookmarks.system.includes('from this exact list'));
 });
 
 test('parseAIResponse accepts fences, think blocks, objects, and top-level arrays', () => {
@@ -119,7 +128,7 @@ test('parseAIResponse accepts fences, think blocks, objects, and top-level array
     'following',
     allowed
   );
-  assert.deepEqual(fenced, [{ id: 'alice', tags: ['AI', 'ml'], summary: 'one line' }]);
+  assert.deepEqual(fenced, [{ id: 'alice', tags: ['AI', 'Machine Learning'], summary: 'one line' }]);
 
   const thought = ai.parseAIResponse(
     '<thinking>internal plan that must not leak</thinking>' +
@@ -127,10 +136,10 @@ test('parseAIResponse accepts fences, think blocks, objects, and top-level array
     'following',
     allowed
   );
-  assert.deepEqual(thought, [{ id: 'alice', tags: ['x'], summary: 'y' }]);
+  assert.deepEqual(thought, [{ id: 'alice', tags: [], summary: 'y' }]);
 
   const array = ai.parseAIResponse('[{"id":"@Alice","tags":["x"],"summary":"y"}]', 'following', allowed);
-  assert.deepEqual(array, [{ id: 'alice', tags: ['x'], summary: 'y' }]);
+  assert.deepEqual(array, [{ id: 'alice', tags: [], summary: 'y' }]);
 });
 
 test('parseAIResponse drops unknown ids and accepts a bookmark handle for its id', () => {
@@ -184,19 +193,19 @@ test('parseAIResponse refuses an ambiguous bookmark handle as an id', () => {
   );
 });
 
-test('parseAIResponse normalizes tags and summaries and rejects unusable responses', () => {
-  const allowed = [{ handle: 'alice' }];
+test('parseAIResponse normalizes free-form bookmark tags and summaries and rejects unusable responses', () => {
+  const allowed = [{ id: 'a1', handle: 'alice' }];
   const [result] = ai.parseAIResponse(
     JSON.stringify({
       items: [
         {
-          id: 'alice',
+          id: 'a1',
           tags: ['  #One  ', 'one', 'a'.repeat(30), 'two', 'three', 'four'],
           summary: '  <b>Hi</b>\n there ' + 'x'.repeat(200),
         },
       ],
     }),
-    'following',
+    'bookmarks',
     allowed
   );
   assert.deepEqual(result.tags, ['One', 'a'.repeat(24), 'two', 'three']);
@@ -212,6 +221,47 @@ test('parseAIResponse normalizes tags and summaries and rejects unusable respons
     rejectCode('invalid_response')
   );
   assert.throws(() => ai.parseAIResponse('[]', 'unknown', allowed), rejectCode('invalid_kind'));
+});
+
+test('parseAIResponse keeps following tags inside the fixed 31-tag vocabulary', () => {
+  const allowed = [{ handle: 'alice' }];
+  const [result] = ai.parseAIResponse(
+    JSON.stringify({
+      items: [
+        {
+          id: 'alice',
+          tags: ['  #ai ', 'Machine-Learning', 'made-up', 'tokyo', 'japan', 'music', 'three', 'Personal'],
+          summary: 'bio summary',
+        },
+      ],
+    }),
+    'following',
+    allowed
+  );
+  assert.deepEqual(result.tags, ['AI', 'Machine Learning', 'Japan', 'Music']);
+  assert.equal(result.summary, 'bio summary');
+
+  assert.deepEqual(ai.parseAIResponse('[{"id":"@Alice","tags":["made-up"],"summary":"s"}]', 'following', allowed), [
+    { id: 'alice', tags: [], summary: 's' },
+  ]);
+});
+
+test('shared.canonicalFollowingTags maps aliases and caps at four unique fixed tags', () => {
+  assert.deepEqual(
+    shared.canonicalFollowingTags(['#ai', 'ml', 'unknown', 'japan', 'tokyo', 'Personal', 'Music', 'Korea']),
+    ['AI', 'Machine Learning', 'Japan', 'Personal']
+  );
+  assert.deepEqual(shared.canonicalFollowingTags('open-source, OpenAI, machine learning,  '), [
+    'Open Source',
+    'Company',
+    'Machine Learning',
+  ]);
+  assert.deepEqual(shared.canonicalFollowingTags(['adult content', 'nsfw', 'femboy']), [
+    'R18',
+    'LGBTQ',
+  ]);
+  assert.equal(shared.canonicalFollowingTag('not on the list'), '');
+  assert.equal(new Set(shared.FOLLOWING_TAGS.map((t) => t.toLowerCase())).size, 31);
 });
 
 test('requestTags posts to chat/completions with the key only in the header', async () => {

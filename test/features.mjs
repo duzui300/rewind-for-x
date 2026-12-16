@@ -57,8 +57,7 @@ const followingData = (ownerId, ownerHandle, users) => ({
   data: {
     user: {
       result: {
-        rest_id: ownerId,
-        core: { screen_name: ownerHandle },
+        ...(ownerId ? { rest_id: ownerId, core: { screen_name: ownerHandle } } : {}),
         timeline: {
           timeline: {
             instructions: [
@@ -85,6 +84,7 @@ const userCell = (id, handle, name) => `<div data-testid="UserCell">
 
 const errors = [];
 let lastFollowingUserId = '';
+let lastFollowingMethod = '';
 const ctx = await chromium.launchPersistentContext('', {
   channel: 'chromium',
   headless: true,
@@ -101,14 +101,27 @@ await ctx.addCookies([
 await ctx.route(/^https:\/\/x\.com\//, (route) => {
   const u = new URL(route.request().url());
   if (u.pathname.startsWith('/i/api/graphql/')) {
+    let graphqlVars = {};
+    try {
+      graphqlVars = JSON.parse(u.searchParams.get('variables') || '{}');
+    } catch {}
+    if (!graphqlVars || typeof graphqlVars !== 'object' || !Object.keys(graphqlVars).length) {
+      try {
+        graphqlVars = route.request().postDataJSON()?.variables || {};
+      } catch {}
+    }
     if (u.pathname.endsWith('/Following')) {
-      const vars = JSON.parse(u.searchParams.get('variables') || '{}');
-      const owner = String(vars.userId || u.searchParams.get('owner') || '42');
-      const syncing = Boolean(vars.userId);
+      const vars = graphqlVars;
+      lastFollowingMethod = route.request().method();
+      const ownerParam = u.searchParams.get('owner');
+      const owner = String(vars.userId || ownerParam || '42');
+      const syncing = !ownerParam && Boolean(vars.userId);
       lastFollowingUserId = syncing ? String(vars.userId) : '';
+      // Real Following responses contain only the timeline, with no owner
+      // block. Auto-Sync must accept that shape.
       const body = followingData(
-        owner,
-        owner === '42' ? 'me' : 'someone',
+        syncing ? null : owner,
+        syncing ? '' : owner === '42' ? 'me' : 'someone',
         [user(`i${owner}`, `${syncing ? 'synced' : 'intercepted'}${owner}`, syncing ? 'Synced' : 'Intercepted')]
       );
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
@@ -172,29 +185,58 @@ await waitFor(async () => {
 console.log('ok  concurrent tabs keep both bookmarks');
 await page2.close();
 
-// 2. Following accepts only the signed-in owner, and the DOM fallback only self pages.
+// 2. Following accepts only requests targeting the signed-in account, and the DOM fallback only self pages.
 await post(page, {
   source: 'rewindxm-main',
   type: 'graphql',
   op: 'Following',
+  variables: { userId: '42' },
   data: followingData('42', 'me', [user('u1', 'alice', 'Alice')]),
 });
 await post(page, {
   source: 'rewindxm-main',
   type: 'graphql',
   op: 'Following',
+  variables: { userId: '42' },
   data: followingData('43', 'someone', [user('u2', 'stranger', 'Stranger')]),
 });
+await post(page, {
+  source: 'rewindxm-main',
+  type: 'graphql',
+  op: 'Following',
+  variables: { userId: '43' },
+  data: followingData(null, '', [user('u3', 'otherpage', 'Other Page')]),
+});
+await post(page, {
+  source: 'rewindxm-main',
+  type: 'graphql',
+  op: 'Following',
+  variables: { userId: '42' },
+  data: followingData(null, '', [user('u4', 'modern', 'Modern')]),
+});
 await waitFor(async () => (await following()).some((u) => u.handle === 'alice'));
+await waitFor(async () => (await following()).some((u) => u.handle === 'modern'));
 await page.waitForTimeout(400);
 assert.ok(!(await following()).some((u) => u.handle === 'stranger'));
 assert.ok(!(await following()).some((u) => u.handle === 'someone'));
+assert.ok(!(await following()).some((u) => u.handle === 'otherpage'));
 
-// The MAIN-world interceptor must apply the same owner check to X's own fetch.
-await page.evaluate(() => fetch('/i/api/graphql/q1/Following?owner=43'));
+// The MAIN-world interceptor must apply the same request-target check to X's own fetch.
+const followingFetch = (userId, owner) =>
+  page.evaluate(
+    ([uid, own]) =>
+      fetch(
+        '/i/api/graphql/q1/Following?owner=' +
+          own +
+          '&variables=' +
+          encodeURIComponent(JSON.stringify({ userId: uid }))
+      ),
+    [userId, owner]
+  );
+await followingFetch('43', '43');
 await page.waitForTimeout(600);
 assert.ok(!(await following()).some((u) => u.handle === 'intercepted43'));
-await page.evaluate(() => fetch('/i/api/graphql/q1/Following?owner=42'));
+await followingFetch('42', '42');
 await waitFor(async () => (await following()).some((u) => u.handle === 'intercepted42'));
 
 await page.evaluate(() => history.pushState({}, '', '/other/following'));
@@ -216,7 +258,7 @@ await post(page, {
   source: 'rewindxm-main',
   type: 'opTemplate',
   op: 'Following',
-  template: { queryId: 'qfollow', variables: { userId: '43', count: 20 }, features: { f: true } },
+  template: { queryId: 'qfollow', variables: { userId: '43', count: 20 }, features: { f: true }, method: 'POST' },
   auth: '',
 });
 await page.locator('#x-rewind .fab').click();
@@ -224,6 +266,7 @@ await page.locator('#x-rewind .tab[data-tab="following"]').click();
 await page.locator('#x-rewind [data-act="sync"]').click();
 await waitFor(async () => (await following()).some((u) => u.handle === 'synced42'));
 assert.equal(lastFollowingUserId, '42');
+assert.equal(lastFollowingMethod, 'POST', 'Auto-Sync replays the captured HTTP method');
 assert.ok(!(await following()).some((u) => u.handle === 'synced43'));
 console.log('ok  Following Auto-Sync forces the signed-in userId');
 

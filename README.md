@@ -42,6 +42,8 @@ Requires Chrome 116 or newer.
 - Runs only when you click AI Tags. It processes the current filtered list, or the selected items in select mode, and stops at the first 200 items.
 - Sends only public fields. For Following, it sends the display name, handle, and bio. For bookmarks, it sends the post text, the quoted post's author and text, the author's name and handle, and the post ID. It never sends your tags, notes, item URLs, cookies, or OCR text.
 - Stores results as a separate `ai` object with `tags` and `summary`. Your tags and notes stay untouched. AI tags appear with a ✦ marker, work with search and tag filters, and are included in exports.
+- Followed-account AI tags are chosen from a fixed 31-tag list: AI, Machine Learning, Research, Science, Robotics, Software, Open Source, Technology, Data, Academia, Education, Art, Illustration, Design, Music, Anime, Gaming, VTuber, Books, Writing, Media, Business, Company, Politics, Activism, LGBTQ, R18, Japan, China, Korea, Personal. Older free-form tags are mapped onto the list or dropped.
+- Following records mark whether a bio was actually loaded. If old records have no bio, AI Tags stops and asks for an Auto-Sync, which resets the Following cursor and fetches from the top to backfill bios. Run Auto-Sync again if it pauses.
 - Never follows, unfollows, bookmarks, unbookmarks, or posts. Use the existing batch actions, with their confirmations and pacing, to act on AI-tagged items.
 - Keeps the API key in `chrome.storage.local` and sends it only to the endpoint you configure, in the `Authorization` header. Chrome asks for access to that endpoint's host when you save or test the settings.
 
@@ -121,7 +123,7 @@ The extension loads no remote code. The OCR language model is data downloaded fr
 
 - `manifest.json`: MV3 manifest, ordered content scripts, permissions, and the MAIN-world interceptor.
 - `intercept.js`: MAIN-world passive interceptor for X GraphQL and REST responses and request templates.
-- `src/shared.js`: CJK-aware search normalization, route recognition, tag parsing, and JSON/Markdown exporters.
+- `src/shared.js`: CJK-aware search normalization, route recognition, tag parsing, the fixed following tag catalog, and JSON/Markdown exporters.
 - `src/repo.js`: account keys, incremental operation merging, and the 3,000-item history FIFO.
 - `src/graphql.js`: response-boundary parsers for Bookmarks and Following.
 - `src/store.js`: in-memory tables for Home history, bookmarks, and following, with change events.

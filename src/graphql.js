@@ -24,13 +24,18 @@
         : typeof legacy.followed_by === 'boolean'
           ? legacy.followed_by
           : null;
-    const profileBio = u.profile_bio?.description;
+    const legacyBio = typeof legacy.description === 'string' ? legacy.description : null;
+    const profileBio = typeof u.profile_bio?.description === 'string' ? u.profile_bio.description : null;
+    const hasProfile = !!u.legacy || !!u.profile_bio;
+    const bio = legacyBio !== null ? legacyBio : profileBio !== null ? profileBio : '';
+    const bioKnown = legacyBio !== null || profileBio !== null || hasProfile;
     return {
       userId: String(u.rest_id || legacy.id_str || ''),
       handle,
       name,
       avatar,
-      bio: legacy.description || (typeof profileBio === 'string' ? profileBio : ''),
+      bio,
+      bioKnown,
       followsYou,
       followersCount: typeof legacy.followers_count === 'number' ? legacy.followers_count : null,
       followingCount: typeof legacy.friends_count === 'number' ? legacy.friends_count : null,
@@ -162,12 +167,11 @@
     const users = [];
     let cursor = null;
     const rawUser = json?.data?.user?.result;
-    const owner = rawUser
-      ? {
-          userId: String(rawUser.rest_id || rawUser.legacy?.id_str || ''),
-          handle: rawUser.core?.screen_name || rawUser.legacy?.screen_name || '',
-        }
-      : null;
+    const ownerId = String(rawUser?.rest_id || rawUser?.legacy?.id_str || '');
+    const ownerHandle = rawUser?.core?.screen_name || rawUser?.legacy?.screen_name || '';
+    // Current Following responses put only timeline under data.user.result, so
+    // the owner is usually absent. The caller verifies the request target.
+    const owner = ownerId || ownerHandle ? { userId: ownerId, handle: ownerHandle } : null;
     const entries = walkEntries(collectInstructions(json, 'following'));
     for (const entry of entries) {
       const content = entry?.content;

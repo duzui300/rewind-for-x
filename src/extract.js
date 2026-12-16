@@ -2,6 +2,7 @@
   'use strict';
 
   const TRANSLATION = '[class*="immersive-translate-target"]';
+  const UI_TEXT = /^(?:click to follow|follow|following|subscribe|unsubscribe|follow back|view profile)\b/i;
 
   function textOf(el) {
     if (!el) return '';
@@ -95,16 +96,20 @@
     if (nameLink) name = textOf(nameLink).split('\n')[0].trim() || handle;
 
     let bio = '';
+    let bioKnown = false;
     const bioEl = cell.querySelector('[data-testid="UserDescription"]');
     if (bioEl) {
       bio = textOf(bioEl);
+      bioKnown = true;
     } else {
       const dirs = [...cell.querySelectorAll('div[dir="auto"]')];
       for (const d of dirs) {
         const txt = textOf(d);
-        if (!txt || txt === name || txt.toLowerCase() === `@${handle.toLowerCase()}`) continue;
-        if (d.closest('button') || d.closest('[data-testid="userFollowIndicator"]')) continue;
+        if (!txt || UI_TEXT.test(txt)) continue;
+        if (txt === name || txt.toLowerCase() === `@${handle.toLowerCase()}`) continue;
+        if (d.closest('button, [role="button"], [data-testid="userFollowIndicator"]')) continue;
         bio = txt;
+        bioKnown = true;
         break;
       }
     }
@@ -123,6 +128,7 @@
       name,
       avatar,
       bio,
+      bioKnown,
       followsYou,
     };
   }

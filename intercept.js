@@ -46,6 +46,42 @@
     }
   }
 
+  function selfHandleFromDom() {
+    try {
+      const btn = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+      const m = String(btn?.innerText || '').match(/@([A-Za-z0-9_]{1,30})/);
+      return m ? m[1].toLowerCase() : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function requestVariables(urlStr, bodyText) {
+    const info = parseGraphqlUrl(urlStr);
+    let vars = null;
+    if (info?.variables) {
+      try { vars = JSON.parse(info.variables); } catch {}
+    }
+    if (!vars && bodyText) {
+      try {
+        const body = JSON.parse(bodyText);
+        if (body?.variables && typeof body.variables === 'object') vars = body.variables;
+      } catch {}
+    }
+    return vars && typeof vars === 'object' ? vars : null;
+  }
+
+  function requestTargetsSelf(urlStr, bodyText) {
+    const me = selfUserId();
+    const vars = requestVariables(urlStr, bodyText);
+    if (!me || !vars) return false;
+    if (vars.userId != null && String(vars.userId) !== '') return String(vars.userId) === me;
+    const handle = String(vars.screenName || '').replace(/^@/, '').toLowerCase();
+    if (!handle) return false;
+    const own = selfHandleFromDom();
+    return !!own && handle === own;
+  }
+
   function parseGraphqlUrl(urlStr) {
     try {
       const u = new URL(urlStr, ORIGIN);
@@ -86,7 +122,7 @@
     if (auth && auth.startsWith('Bearer ')) observed.auth = auth;
   }
 
-  function recordOpTemplate(info, bodyText) {
+  function recordOpTemplate(info, bodyText, method) {
     if (!info) return;
     const prev = observed.ops[info.op] || {};
     let vars = prev.variables || null;
@@ -104,7 +140,8 @@
         if (parsed.features) features = parsed.features;
       } catch {}
     }
-    observed.ops[info.op] = { queryId: info.queryId, variables: vars, features };
+    const nextMethod = String(method || prev.method || 'GET').toUpperCase();
+    observed.ops[info.op] = { queryId: info.queryId, variables: vars, features, method: nextMethod };
     post({
       type: 'opTemplate',
       op: info.op,
@@ -113,18 +150,16 @@
     });
   }
 
-  function handleCapturedResponse(urlStr, json, bodyText) {
+  function handleCapturedResponse(urlStr, json, bodyText, method) {
     const info = parseGraphqlUrl(urlStr);
     if (info) {
-      recordOpTemplate(info, bodyText);
+      recordOpTemplate(info, bodyText, method);
       if (info.op === 'Bookmarks' || info.op === 'BookmarkFolderTimeline') {
         post({ type: 'graphql', op: 'Bookmarks', data: json });
       } else if (info.op === 'Following') {
-        const me = selfUserId();
-        const owner = json?.data?.user?.result;
-        const ownerId = String(owner?.rest_id || owner?.legacy?.id_str || '');
-        if (me && ownerId && ownerId === me) {
-          post({ type: 'graphql', op: 'Following', data: json });
+        const vars = requestVariables(urlStr, bodyText);
+        if (requestTargetsSelf(urlStr, bodyText)) {
+          post({ type: 'graphql', op: 'Following', data: json, variables: vars });
         }
       } else if (info.op === 'DeleteBookmark') {
         if (!json?.errors?.length && json?.data?.tweet_bookmark_delete === 'Done') {
@@ -160,8 +195,9 @@
       if (input && typeof input === 'object' && input.headers) recordAuthHeader(input.headers);
       if (init?.headers) recordAuthHeader(init.headers);
       const bodyText = typeof init?.body === 'string' ? init.body : '';
+      const method = String(init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
       const info = parseGraphqlUrl(urlStr);
-      if (info) recordOpTemplate(info, bodyText);
+      if (info) recordOpTemplate(info, bodyText, method);
 
       const p = origFetch.apply(this, arguments);
       if (
@@ -173,7 +209,7 @@
           res
             .clone()
             .json()
-            .then((json) => handleCapturedResponse(urlStr, json, bodyText))
+            .then((json) => handleCapturedResponse(urlStr, json, bodyText, method))
             .catch(() => {});
         }).catch(() => {});
       }
@@ -187,6 +223,7 @@
 
   XMLHttpRequest.prototype.open = function (method, url) {
     this.__rwUrl = typeof url === 'string' ? url : String(url || '');
+    this.__rwMethod = String(method || 'GET').toUpperCase();
     return origOpen.apply(this, arguments);
   };
   XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
@@ -199,7 +236,7 @@
     const urlStr = this.__rwUrl || '';
     const bodyText = typeof body === 'string' ? body : '';
     const info = parseGraphqlUrl(urlStr);
-    if (info) recordOpTemplate(info, bodyText);
+    if (info) recordOpTemplate(info, bodyText, this.__rwMethod || 'GET');
 
     if (
       /\/i\/api\/graphql\/[^/]+\/(Bookmarks|BookmarkFolderTimeline|Following|DeleteBookmark|CreateBookmark)/.test(urlStr) ||
@@ -209,7 +246,7 @@
         if (this.status >= 200 && this.status < 300) {
           try {
             const json = JSON.parse(this.responseText);
-            handleCapturedResponse(urlStr, json, bodyText);
+            handleCapturedResponse(urlStr, json, bodyText, this.__rwMethod || 'GET');
           } catch {}
         }
       });
