@@ -1,51 +1,62 @@
-# Chrome Web Store listing: Rewind for X
+# Chrome Web Store listing: RewindXM
 
 Upload `dist/rewind-for-x-<version>.zip` (built by `tools/pack.sh`).
 The name and short description come from `_locales/*/messages.json`.
+The package includes `intercept.js` and `src/`; it does not include tests, tools, or store assets.
 
 ## Store listing tab
 
+- **Name**: RewindXM — Rewind, Bookmarks & Following for X
 - **Category**: Social & Communication → Social Networking (or "Tools")
 - **Language**: English (default), plus Chinese (Simplified)
-- **Screenshots** (1280×800): `store/screenshots/en-*.png`; for the Chinese listing, `zh_CN-*.png`
+- **Screenshots** (1280×800): `store/screenshots/en-*.png`; for the Chinese listing, `zh_CN-*.png`. The current set focuses on Rewind; add Bookmarks and Following captures before submission if you want those lists in the listing.
 - **Small promo tile** (440×280): `store/promo/en-small-440x280.png` / `zh_CN-small-440x280.png`
 - **Marquee promo tile** (1400×560, optional): `store/promo/en-marquee-1400x560.png` / `zh_CN-marquee-1400x560.png`
 - **Icon**: in the package (`icons/128.png`)
+- **Privacy policy URL**: `https://rewindforx.com/privacy/`
 
 ### Detailed description: English
 
 ```
-X's home timeline refreshes often, and a good post you were halfway through can vanish under a wave of new ones. Rewind for X quietly keeps the posts you've seen on Home so you can find them again.
+RewindXM keeps the X posts you have seen, your X bookmarks, and the accounts you follow in one local drawer. It is a Chrome extension for x.com that helps you find what the timeline replaced, organize what you saved, and clean up what you no longer need.
 
-• A post counts as seen once at least half of it has been on screen. The author, text, images, quoted post, who reposted it and the link are kept.
-• Open the drawer with the button above X's own floating buttons, the toolbar icon, or Alt+Shift+R. Posts are listed newest first and grouped by when you saw them.
-• Search by author, @handle or any word in the post.
-• Turn on Search text in images to find posts by the words in their screenshots and memes too. The text is read on your device; the first time, a few MB of recognition data for your language is downloaded.
-• Click a post to open it on X in a new tab.
-• Follows X's light, dim and dark themes.
-• Ads are skipped. Only the Home timeline is recorded; profiles, threads and search are not.
+Three tabs, one drawer:
 
-Private by design: everything stays in your browser's local storage on this device. Nothing is uploaded, synced or shared, there are no accounts and no analytics. The newest 3,000 posts are kept, and one click (confirmed by a second) clears them all.
+• Rewind. Once half of a Home post has been on screen, RewindXM keeps its author, text, images, quoted post, reposter, link and the time you saw it. Ads are skipped. The newest 3,000 posts are kept; older ones are removed first.
+• Bookmarks. Open X Bookmarks once, then use Auto-Sync to page through your saved posts. Bookmarks are kept separately from the Home history and are never evicted. Add tags and notes, filter by media type, tag or note, and export the current list as JSON or Markdown.
+• Following. Open your own Following page once to build a local list of the accounts you follow and to calibrate Auto-Sync. See who follows you back, when each account last appeared on your Home timeline, and filter for accounts you have not seen in 30 days. Add tags and notes and export the list as JSON or Markdown.
 
-Rewind for X is an independent project. It is not made, endorsed or sponsored by X Corp.
+Search across all three tabs by author, handle, text, bio, tag or note. Turn on Search text in images to find posts and bookmarks by the words inside their images. Recognition runs on your device; the first time, the recognition data is downloaded from jsDelivr and kept locally.
+
+Cleanup is deliberate. Unbookmark and unfollow actions need a second click to confirm. They run one at a time with a 1.5 to 2.8 second random pause and stop immediately on an X rate limit, an auth error, a network failure, or an unconfirmed response. Nothing changes on X without your action.
+
+Your X account only: the extension reads the current X account ID and keeps a separate local list for each account. Another user's Following page is not imported. The extension makes requests to X only when you start Auto-Sync or confirm an unbookmark or unfollow.
+
+Private by design: posts, bookmarks, following data, tags, notes, sync cursors and OCR text are stored only in your browser's local extension storage on this device. Nothing is sent to the developer. No analytics, ads, tracking or extension sign-up. Clear any tab with two clicks; removing the extension deletes its local data.
+
+Requires Chrome 116 or newer. RewindXM is an independent project, not affiliated with, endorsed by, or sponsored by X Corp.
 ```
 
 ### Detailed description: 简体中文
 
 ```
-X 的首页推荐刷新很频繁，看到一半的好帖子一转眼就被新内容顶掉了。Rewind for X 会默默记下你在首页看到过的推文，让你随时找回来。
+RewindXM 把你在 X 首页看到过的推文、X 书签和你关注的人放在同一个本机抽屉里。它是一个运行在 x.com 上的 Chrome 扩展，帮你找回被时间线顶掉的帖子，整理收藏，并清理不再需要的记录。
 
-• 推文在屏幕上露出一半以上就算"看过"，记下作者、正文、图片、引用推文、转帖人和链接。
-• 点 X 悬浮按钮上方的回看按钮、工具栏图标或按 Alt+Shift+R 打开侧栏。按时间倒序列出，并按看到的时间分组。
-• 可以按作者、@用户名或正文里的任意词搜索。
-• 打开“搜索图中文字”，还能按截图、梗图里的文字找到推文。文字在本机识别；第一次使用会下载几 MB 对应语言的识别数据。
-• 点一条推文，在新标签页里打开原帖。
-• 跟随 X 的浅色、暗蓝和纯黑主题。
-• 自动跳过广告。只记录首页推荐，个人主页、对话串和搜索页不记录。
+三个标签，一个抽屉：
 
-隐私优先：所有数据只保存在本机浏览器的本地存储里，不上传、不同步、不分享，没有账号，也没有任何统计。最多保留最近 3000 条，点一下清空按钮（再点一次确认）即可全部删除。
+• 回看：首页推文露出一半以上后，RewindXM 会记下作者、正文、图片、引用推文、转帖人、链接和看到的时间。广告会跳过。最多保留最近 3000 条，更早的会先删除。
+• 书签：先打开一次 X 书签页，再用“自动同步”分页拉取已保存的推文。书签与首页历史分开保存，永不自动淘汰。可以加标签和备注，按媒体类型、标签或备注筛选，并把当前列表导出为 JSON 或 Markdown。
+• 关注：先打开一次你自己的关注页，建立本机关注列表并校准“自动同步”。查看谁回关了你、每个账号最近一次出现在你首页的时间，并筛选 30 天没在首页见过的账号。可以加标签和备注，并导出为 JSON 或 Markdown。
 
-Rewind for X 是独立开发的项目，并非 X Corp. 的官方产品，也未获其认可或赞助。
+三个标签都支持按作者、@用户名、正文、简介、标签或备注搜索。打开“搜索图中文字”后，还能按图片里的文字找到推文和书签。识别在本机完成；第一次会从 jsDelivr 下载识别数据并保存在本机。
+
+清理需要你确认：取消书签和取关都要再点一次确认。操作逐条执行，每条之间随机等待 1.5 到 2.8 秒；遇到 X 限流、登录错误、网络失败或无法确认的响应会立即停止。没有你的操作，不会改变 X 上的任何内容。
+
+只处理你的 X 账号：扩展读取当前 X 账号 ID，并为每个账号分开保存本机列表。不会导入别人的关注页。只有你启动“自动同步”，或确认取消书签/取关时，扩展才会向 X 发送请求。
+
+隐私优先：推文、书签、关注数据、标签、备注、同步游标和 OCR 文字只保存在本机浏览器的扩展存储里，不会发送给开发者。没有统计、广告、追踪，也不需要注册扩展账号。任意标签点两次即可清空；卸载扩展会删除全部本机数据。
+
+需要 Chrome 116 或更新版本。RewindXM 是独立开发的项目，并非 X Corp. 的官方产品，也未获其认可或赞助。
 ```
 
 ## Privacy practices tab
@@ -53,42 +64,53 @@ Rewind for X 是独立开发的项目，并非 X Corp. 的官方产品，也未�
 ### Single purpose
 
 ```
-Rewind for X keeps a local list of the posts the user has seen on their X (x.com) home timeline, so they can find and reopen posts that the timeline replaced.
+RewindXM helps a user keep and manage their own X history in the browser: posts seen on Home, bookmarks, and the accounts they follow, with local tags, notes, search, export, and user-confirmed unbookmark and unfollow actions.
 ```
 
 ### Permission justification: storage
 
 ```
-Used to save the list of posts the user has seen on their X home timeline (author, text, image URLs, link and time) in chrome.storage.local on the user's device, so the list survives page reloads and browser restarts. With Search text in images turned on, it also keeps the text read from those images and the on/off setting. The data never leaves the device.
+Used to save the user's Home post history, bookmarks, following list, tags, notes, sync cursors, the active X account namespace, settings, and optional OCR text in chrome.storage.local on the user's device, so the lists survive page reloads and browser restarts. Data is scoped by the numeric X account ID read from X's twid cookie. No data is sent to the developer.
+```
+
+### Permission justification: unlimitedStorage
+
+```
+Bookmarks and the following list are permanent and can grow beyond Chrome's default extension storage quota. unlimitedStorage lets the extension keep those local lists and their user-added tags and notes without silently dropping data. It does not enable any additional collection or transmission.
 ```
 
 ### Permission justification: offscreen
 
 ```
-Used only when the user turns on Search text in images. An offscreen document (reason WORKERS) runs the bundled Tesseract.js recognizer in a Web Worker to read the text in the images of posts the user has seen, on the device, so the drawer's search can find posts by the words in their images. The document is closed when the feature is off and the worker stops after 30 seconds without work.
+Used only when the user turns on Search text in images. An offscreen document (reason WORKERS) runs the bundled Tesseract.js recognizer in a Web Worker to read the text in the images of Home posts and bookmarks on the device, so the drawer's search can find posts by the words in their images. The document is closed when the feature is off and the worker stops after 30 seconds without work.
 ```
 
 ### Host permission justification: https://x.com/*, https://twitter.com/*
 
 ```
-The content script runs only on x.com (and twitter.com, which redirects to it). It reads the posts shown on the home timeline to record which ones the user has seen, and draws the drawer that lists them. It does not run on any other site and makes no network requests.
+The content script runs only on x.com (and twitter.com, which redirects to it). It reads the Home timeline posts and the user's own Bookmarks and Following pages to build the local lists, and draws the drawer. When the user starts Auto-Sync or confirms an unbookmark or unfollow, it sends that request directly to x.com using the user's existing X session. It does not run on any other site.
 
-The extension requests no other host permissions. With Search text in images turned on, it downloads the images of those posts from pbs.twimg.com to read their text, and the first time downloads the language data for the recognizer (a few MB, from cdn.jsdelivr.net); nothing is uploaded.
+The extension requests no other host permissions. With Search text in images turned on, it downloads the images of saved posts from pbs.twimg.com and the recognizer's language data from cdn.jsdelivr.net (a few MB, first use only); nothing is uploaded.
 ```
 
 ### Remote code
 
 ```
-No, I am not using remote code. All JavaScript and WebAssembly is included in the package. The only thing downloaded is the recognizer's language data (trained model files), which is data, not code.
+No, I am not using remote code. All JavaScript and WebAssembly is included in the package. The only thing downloaded is the recognizer's language data (trained model files), which is data, not code. X's GraphQL query IDs and feature flags are request parameters observed in the page, not executable code.
 ```
 
 ### Data usage
 
-Tick only:
+Tick:
 
-- [x] **Website content** (the text, images and links of posts the user has seen on x.com)
+- [x] **Website content** (posts, bookmarks, following profiles, bios, images and links the user chose to keep)
+- [x] **User activity** (which posts appeared on Home, when they were seen, and local sync/action status)
 
-Leave the rest unticked: personally identifiable information, health, financial and payment, authentication, personal communications, location, web history, user activity.
+Leave health, financial and payment, authentication, personal communications, location, and web history unticked.
+
+The extension stores these categories locally and does not send them to the developer. It reads the existing X session cookies only to identify the account and authorize requests to X; it does not store passwords or authentication tokens.
+
+The stored profile and post fields are public X content. The extension also keeps the numeric X account ID used as a local namespace; it does not store contact details, passwords, or authentication tokens.
 
 Then tick all three certifications:
 

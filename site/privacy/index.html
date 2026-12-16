@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rewind for X Privacy</title>
+<title>RewindXM Privacy</title>
 <link rel="icon" href="/favicon.png">
 <style>
   /* One reading column, English then Chinese, set like a plain legal notice. */
@@ -42,95 +42,119 @@
 <body>
 <main>
   <header>
-    <h1>Rewind for X privacy policy</h1>
-    <div class="date">Effective 10 November 2026 · 生效日期 2026 年 11 月 10 日</div>
-    <nav><a href="/">Rewind for X</a><a href="#en">English</a><a href="#zh">中文</a></nav>
+    <h1>RewindXM privacy policy</h1>
+    <div class="date">Effective 17 December 2026 · 生效日期 2026 年 12 月 17 日</div>
+    <nav><a href="/">RewindXM</a><a href="#en">English</a><a href="#zh">中文</a></nav>
   </header>
 
   <section id="en" lang="en">
     <h2>English</h2>
-    <p>Rewind for X is a Chrome extension that keeps a list of the posts you have seen on your X (x.com) home timeline, so you can find posts the timeline replaced. This policy explains what it stores and where.</p>
+    <p>RewindXM is a Chrome extension for X (x.com). It keeps a local record of the posts you have seen on your Home timeline, your X bookmarks, and the accounts you follow. It can read text in images on your device and, when you ask it to, sync or clean up bookmarks and follows. This policy explains what it stores, where it is kept, and what it sends to X.</p>
 
     <h3>What it stores</h3>
-    <p>For each post that appears on your Home timeline, the extension saves:</p>
+    <p>For Home posts, once at least half of a post has been on screen, the extension saves:</p>
     <ul>
       <li>the author's display name, @handle and profile picture URL</li>
-      <li>the post's text, image URLs and link</li>
+      <li>the post's text, image and video URLs, and link</li>
       <li>the quoted post's author and text, and who reposted it, if shown</li>
       <li>when the post was published and when you saw it</li>
     </ul>
-    <p>It records nothing from other pages, and skips ads.</p>
-    <p>If you turn on <strong>Search text in images</strong>, it also saves the text it reads in those posts' images.</p>
+    <p>Ads are skipped. It records posts from the Home timeline; it does not record profiles, threads, search results, or other sites.</p>
+
+    <p>For bookmarks, it saves the same post fields plus the time it first recorded the bookmark, and any tags or notes you add. Bookmarks are also captured from X's own Bookmarks pages and bookmark/unbookmark actions, or from a sync you start.</p>
+
+    <p>For Following, it saves the display name, @handle, profile picture URL, bio, follower and following counts, post count, whether the account follows you, whether it is verified, the time it was last synced, the last time it appeared on your Home timeline, how many Home sightings were recorded, and any tags or notes you add. It only imports the Following list whose response owner matches the signed-in X account.</p>
+
+    <p>It also stores the numeric X account ID from the <code>twid</code> cookie as a local storage namespace, the most recently used account namespace, sync cursors, the selected filter, the Search text in images setting and progress, and the text read from images when that feature is on.</p>
 
     <h3>Where it is stored</h3>
-    <p>Only on your device, in your browser's extension storage (<code>chrome.storage.local</code>). The newest 3,000 posts are kept and older ones are deleted.</p>
+    <p>Only on your device, in the extension's <code>chrome.storage.local</code>. The extension uses Chrome's <code>unlimitedStorage</code> permission because bookmark and following lists are permanent and can grow beyond the default quota. Data is separated by X account under keys such as <code>rw:&lt;account&gt;:items</code>, <code>rw:&lt;account&gt;:bookmarks</code>, and <code>rw:&lt;account&gt;:following</code>.</p>
+    <p>The Home history keeps the newest 3,000 posts; older posts are removed. Bookmarks and Following entries stay until you remove that entry, clear the tab, or remove the extension. There is no cloud sync.</p>
+    <p>If you export a list, Chrome downloads a JSON or Markdown file to the location you choose. That file is outside extension storage and remains until you delete it.</p>
 
-    <h3>What it does not do</h3>
+    <h3>What it sends, and to whom</h3>
     <ul>
-      <li>It does not send any data to the developer or to any server.</li>
-      <li>It does not sell, share or transfer data to anyone.</li>
-      <li>It has no accounts, analytics, tracking or advertising.</li>
-      <li>It does not read your messages, passwords, cookies or browsing history.</li>
+      <li>It sends nothing to the developer. There is no developer server, analytics, tracking, advertising, or extension sign-up.</li>
+      <li>It does not sell, share, or transfer your lists, tags, notes, or OCR text to anyone.</li>
+      <li>It runs only on x.com and twitter.com. It does not track your browsing on other sites.</li>
+      <li>When you start Auto-Sync or confirm an unbookmark or unfollow, the extension sends the request directly to x.com using your existing X session. The request contains the pagination cursor or the tweet/user identifier needed for that action. Tags, notes, and OCR text are not sent to X.</li>
+      <li>Apart from those confirmed actions, the extension does not post, like, follow, send messages, or otherwise change your X account.</li>
     </ul>
-    <p>Images in the list load from X's servers, the same way they do on x.com.</p>
+
+    <h3>X cookies and account identification</h3>
+    <p>The extension reads X's <code>twid</code> cookie to get the signed-in account's numeric user ID, which it uses as the local storage namespace. It reads the <code>ct0</code> cookie to build the CSRF header for requests you ask it to make to X. It does not store cookie values, passwords, or authentication tokens. Request templates and headers observed on the page are kept in memory while the page is open, not saved to storage.</p>
 
     <h3>Search text in images</h3>
     <p>This feature is off until you turn it on in the drawer. When it is on:</p>
     <ul>
-      <li>The first time, the extension downloads text recognition data for your browser's language (a few MB) from the jsDelivr CDN (<code>cdn.jsdelivr.net</code>) and keeps it on your device. The request contains only the language name, nothing about you or your posts.</li>
-      <li>It downloads the images of saved posts from X's servers and reads the text in them on your device. Images and their text are not sent anywhere.</li>
+      <li>The first time, the extension downloads text recognition data for your browser's language (a few MB) from the jsDelivr CDN (<code>cdn.jsdelivr.net</code>) and keeps it on your device. The request contains only the language name, not your account or posts.</li>
+      <li>It downloads images of saved Home posts and bookmarks from X's servers and reads the text on your device. Images and OCR text are not sent anywhere.</li>
+      <li>OCR text is stored locally, keyed by image URL. Turning the feature off stops new reads and hides the text from search, but does not delete text already read. While the feature is on, the extension removes OCR text for images that are no longer in the active account's Home history or bookmarks.</li>
     </ul>
 
     <h3>Deleting your data</h3>
-    <p>Click the trash button in the drawer, then click again to confirm. With Search text in images on, the text read from those posts' images is deleted with them. Removing the extension also deletes everything it stored, including the downloaded recognition data.</p>
+    <p>Each tab has its own Clear button. Click it twice to confirm. Clearing a tab stops any running sync or batch action, deletes that tab's list, tags, and notes, and resets that tab's sync cursor. Clearing Home does not delete bookmarks or Following entries; clear each tab separately. While Search text in images is on, OCR text for images that are no longer in the active account's lists is also removed.</p>
+    <p>Removing the extension deletes its local extension storage, including the downloaded recognition data. It does not delete JSON or Markdown files you exported; those are ordinary files in your downloads and must be deleted separately.</p>
 
     <h3>Changes</h3>
     <p>If this policy changes, the new version will be posted on this page with a new effective date.</p>
 
-    <p class="note">Rewind for X is an independent project. It is not made, endorsed or sponsored by X Corp. Questions can be sent through the support link on the extension's Chrome Web Store page.</p>
+    <p class="note">RewindXM is an independent project. It is not made, endorsed, or sponsored by X Corp. Questions can be sent through the support link on the extension's Chrome Web Store page.</p>
   </section>
 
   <section id="zh" lang="zh-CN">
     <h2>中文</h2>
-    <p>Rewind for X 是一个 Chrome 扩展，会记下你在 X（x.com）首页推荐里看到过的推文，方便你找回被新内容顶掉的帖子。本政策说明它保存什么、保存在哪里。</p>
+    <p>RewindXM 是一个运行在 X（x.com）上的 Chrome 扩展。它会在本机保存你在首页看到过的推文、你的 X 书签，以及你关注的账号；可以在本机识别图片里的文字，并在你主动操作时同步或清理书签和关注。本政策说明它保存什么、保存在哪里，以及会向 X 发送什么。</p>
 
     <h3>保存的内容</h3>
-    <p>对于在首页推荐中出现过的每条推文，扩展会保存：</p>
+    <p>对于首页推文，当一条推文在屏幕上露出一半以上后，扩展会保存：</p>
     <ul>
       <li>作者的显示名称、@用户名和头像链接</li>
-      <li>推文正文、图片链接和推文链接</li>
+      <li>推文正文、图片和视频链接，以及推文链接</li>
       <li>引用推文的作者和正文，以及转帖人（如有显示）</li>
       <li>推文的发布时间和你看到它的时间</li>
     </ul>
-    <p>其他页面的内容一律不记录，广告也会跳过。</p>
-    <p>如果你打开了<strong>搜索图中文字</strong>，还会保存从这些推文图片里识别出的文字。</p>
+    <p>广告会跳过。只记录首页时间线，不记录个人主页、对话串、搜索结果或其他网站。</p>
+
+    <p>对于书签，扩展会保存同样的推文字段，加上首次记录该书签的时间，以及你添加的标签和备注。书签也会从 X 自己的书签页面、收藏/取消收藏操作，或你主动启动的同步中捕获。</p>
+
+    <p>对于关注，扩展会保存显示名称、@用户名、头像链接、简介、粉丝数和关注数、推文数、对方是否回关你、是否认证、最近同步时间、最近一次出现在你首页的时间、首页出现次数，以及你添加的标签和备注。只导入响应 owner 与当前登录 X 账号一致的关注列表。</p>
+
+    <p>扩展还会保存从 <code>twid</code> Cookie 读取的数字 X 账号 ID，用作本机存储命名空间；同时保存最近使用的账号命名空间、同步游标、当前筛选条件、“搜索图中文字”的开关和进度，以及该功能开启时从图片里识别出的文字。</p>
 
     <h3>保存位置</h3>
-    <p>只保存在你自己的设备上，即浏览器的扩展存储（<code>chrome.storage.local</code>）。最多保留最近 3000 条，更早的会被自动删除。</p>
+    <p>只保存在你的设备上，即扩展的 <code>chrome.storage.local</code>。书签和关注列表是永久数据，可能超过默认配额，因此扩展申请了 Chrome 的 <code>unlimitedStorage</code> 权限。数据按 X 账号分开保存，例如 <code>rw:&lt;账号&gt;:items</code>、<code>rw:&lt;账号&gt;:bookmarks</code> 和 <code>rw:&lt;账号&gt;:following</code>。</p>
+    <p>首页历史最多保留最近 3000 条，更早的会删除。书签和关注条目会一直保留，直到你删除条目、清空对应标签页，或卸载扩展。没有云端同步。</p>
+    <p>如果你导出列表，Chrome 会把 JSON 或 Markdown 文件下载到你选择的位置。该文件不在扩展存储里，会一直保留到你删除它。</p>
 
-    <h3>不会做的事</h3>
+    <h3>会发送什么，发送给谁</h3>
     <ul>
-      <li>不会把任何数据发送给开发者或任何服务器。</li>
-      <li>不会出售、分享或转让任何数据。</li>
-      <li>没有账号、统计、追踪或广告。</li>
-      <li>不读取你的私信、密码、Cookie 或浏览记录。</li>
+      <li>不会向开发者发送任何数据。没有开发者服务器、统计、追踪、广告，也不需要注册扩展账号。</li>
+      <li>不会出售、分享或转让你的列表、标签、备注或 OCR 文字。</li>
+      <li>只在 x.com 和 twitter.com 上运行，不追踪你在其他网站的浏览。</li>
+      <li>当你启动“自动同步”或确认取消书签/取关时，扩展使用你现有的 X 会话直接向 x.com 发送请求。请求只包含分页游标，或该操作需要的推文/用户标识。标签、备注和 OCR 文字不会发送给 X。</li>
+      <li>除这些你确认的操作外，扩展不会发帖、点赞、关注、发送私信或以其他方式改变你的 X 账号。</li>
     </ul>
-    <p>列表中的图片从 X 的服务器加载，与在 x.com 上浏览时相同。</p>
+
+    <h3>X Cookie 与账号识别</h3>
+    <p>扩展读取 X 的 <code>twid</code> Cookie，取得当前登录账号的数字用户 ID，用作本机存储命名空间；读取 <code>ct0</code> Cookie，用于构造你主动发起的 X 请求所需的 CSRF 头。扩展不保存 Cookie 值、密码或认证令牌。页面上观察到的请求模板和请求头只在页面打开期间保存在内存里，不写入存储。</p>
 
     <h3>搜索图中文字</h3>
     <p>这个功能默认关闭，需要你在侧栏里手动打开。打开后：</p>
     <ul>
-      <li>第一次会从 jsDelivr CDN（<code>cdn.jsdelivr.net</code>）下载与浏览器语言对应的文字识别数据（几 MB），保存在本机。请求里只有语言名称，不含你的任何信息或推文内容。</li>
-      <li>扩展会从 X 的服务器下载已保存推文的图片，在你的设备上识别其中的文字。图片和识别出的文字都不会发送到任何地方。</li>
+      <li>第一次会从 jsDelivr CDN（<code>cdn.jsdelivr.net</code>）下载与浏览器语言对应的文字识别数据（几 MB），保存在本机。请求里只有语言名称，不含你的账号或推文。</li>
+      <li>扩展会从 X 的服务器下载已保存的首页推文和书签图片，在你的设备上识别文字。图片和 OCR 文字不会发送到任何地方。</li>
+      <li>OCR 文字按图片链接保存在本机。关闭功能会停止新的识别，并从搜索中隐藏这些文字，但不会删除已经识别的文字。功能开启时，扩展会删除不再属于当前账号首页历史或书签的图片对应的 OCR 文字。</li>
     </ul>
 
     <h3>删除数据</h3>
-    <p>在侧栏点击垃圾桶按钮，再点一次确认即可清空。打开了搜索图中文字时，这些推文图片里识别出的文字也会一并删除。卸载扩展也会删除它保存的全部数据，包括下载的识别数据。</p>
+    <p>每个标签页各有自己的清空按钮，点两次确认。清空会停止正在运行的同步或批量操作，删除该标签页的列表、标签和备注，并重置该标签页的同步游标。清空首页不会删除书签或关注；需要分别清空每个标签页。功能开启时，不再属于当前账号列表的图片 OCR 文字也会被删除。</p>
+    <p>卸载扩展会删除扩展的全部本机存储，包括下载的识别数据。它不会删除你导出的 JSON 或 Markdown 文件；那些是下载目录里的普通文件，需要你自行删除。</p>
 
     <h3>政策变更</h3>
     <p>如本政策有变，新版本会发布在本页面，并更新生效日期。</p>
 
-    <p class="note">Rewind for X 是独立开发的项目，并非 X Corp. 的官方产品，也未获其认可或赞助。如有问题，可通过 Chrome 网上应用店页面上的支持链接联系。</p>
+    <p class="note">RewindXM 是独立开发的项目，并非 X Corp. 的官方产品，也未获其认可或赞助。如有问题，可通过 Chrome 网上应用店页面上的支持链接联系。</p>
   </section>
 </main>
 </body>

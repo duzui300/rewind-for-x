@@ -196,8 +196,8 @@ for (const lang of ['en', 'zh_CN']) {
 
 const icon = 'data:image/png;base64,' + readFileSync(path.join(root, 'icons/128.png')).toString('base64');
 const TAG = {
-  en: 'See the posts your timeline just replaced.',
-  zh_CN: '刷过的推文，随时回看。',
+  en: 'Your X history, bookmarks and following, in one drawer.',
+  zh_CN: '推文、书签和关注，都在一个抽屉里。',
 };
 const tile = (w, h, lang) => {
   const big = w > 500;
@@ -219,7 +219,7 @@ const tile = (w, h, lang) => {
     .card b { color: #e7e9ea; } .card span { color: #71767b; }
     .card div div { margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   </style></head><body>
-    <div class="brand"><img src="${icon}"><h1>Rewind for X</h1><p>${TAG[lang]}</p></div>
+    <div class="brand"><img src="${icon}"><h1>RewindXM</h1><p>${TAG[lang]}</p></div>
     <div class="stack">${cards.map((c) => `<div class="card"><img src="${c.avatar}"><div><b>${c.name}</b> <span>@${c.handle}</span><div>${c.text}</div></div></div>`).join('')}</div>
   </body></html>`;
 };

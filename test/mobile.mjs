@@ -46,7 +46,11 @@ const ctx = await chromium.launchPersistentContext('', {
 });
 await ctx.route(/^https:\/\/x\.com\//, (r) => r.fulfill({ contentType: 'text/html', body: PAGE }));
 const sw = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker'));
-const stored = async () => (await sw.evaluate(() => chrome.storage.local.get('items'))).items || [];
+const stored = async () => {
+  const { activeAccount } = await sw.evaluate(() => chrome.storage.local.get('activeAccount'));
+  const key = `rw:${activeAccount || 'anon'}:items`;
+  return (await sw.evaluate((k) => chrome.storage.local.get(k), key))[key] || [];
+};
 
 const page = await ctx.newPage();
 page.on('pageerror', (e) => errors.push(e.message));

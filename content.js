@@ -1,186 +1,481 @@
 (() => {
   'use strict';
 
-  const MAX_ITEMS = 3000; // oldest are dropped beyond this
-  const PAGE = 80; // cards rendered per "page" in the drawer
-  const SESSION_GAP = 10 * 60 * 1000; // a gap this long starts a new divider
-  const TWEET = 'article[data-testid="tweet"]';
+  const { shared, repo, graphql, store: storeMod, actions: actionsMod, extract, ui } = globalThis.RewindXM || {};
+  if (!shared || !repo || !graphql || !storeMod || !actionsMod || !extract || !ui) return;
+
+  const PAGE = 80;
+  const SESSION_GAP = 10 * 60 * 1000;
+  const TWEET_SEL = 'article[data-testid="tweet"]';
+  const USER_CELL_SEL = '[data-testid="UserCell"]';
 
   const t = (k, ...subs) => chrome.i18n.getMessage(k, subs.map(String)) || k;
   const alive = () => {
     try { return !!chrome.runtime?.id; } catch { return false; }
   };
-  const isHome = () => location.pathname === '/home';
+  const currentRoute = () => shared.routeKind(location.pathname);
 
-  /** id -> item. Items: {id, url, handle, name, avatar, text, quote, media[], context, postedAt, seenAt} */
-  const items = new Map();
+  const store = storeMod.createStore({ onChange: (event) => onStoreChange(event) });
+  const pendingBookmarks = new Map();
 
-  // ---------------------------------------------------------------- extraction
+  // ----------------------------------------------------------- MAIN observer + ISOLATED V2 API
 
-  const TRANSLATION = '[class*="immersive-translate-target"]';
+  const ORIGIN = window.location.origin;
+  const PUBLIC_BEARER =
+    'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
 
-  function textOf(el) {
-    let out = '';
-    (function walk(n) {
-      for (const c of n.childNodes) {
-        if (c.nodeType === Node.TEXT_NODE) out += c.nodeValue;
-        else if (c.nodeType === Node.ELEMENT_NODE) {
-          // Translations a page-translation extension wrote into the post.
-          if (c.matches(TRANSLATION)) continue;
-          if (c.tagName === 'IMG') out += c.getAttribute('alt') || '';
-          else if (c.tagName === 'BR') out += '\n';
-          else walk(c);
+  const observed = {
+    auth: '',
+    ops: Object.create(null),
+  };
+
+  function getCookie(name) {
+    try {
+      const m = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
+      return m ? decodeURIComponent(m[1]) : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function selfUserId() {
+    const twid = getCookie('twid');
+    const m = twid.match(/u=(\d+)/);
+    return m ? m[1] : '';
+  }
+
+  function selfHandleFromDom() {
+    try {
+      const btn = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+      const m = String(btn?.innerText || '').match(/@([A-Za-z0-9_]{1,30})/);
+      return m ? repo.keyOfHandle(m[1]) : '';
+    } catch {
+      return '';
+    }
+  }
+
+  const ME = selfUserId();
+  const ACCOUNT = repo.normAccount(ME);
+  let selfHandle = selfHandleFromDom();
+
+  function buildHeaders(contentType) {
+    const h = {
+      authorization: observed.auth || PUBLIC_BEARER,
+      'x-csrf-token': getCookie('ct0'),
+      'x-twitter-active-user': 'yes',
+      'x-twitter-auth-type': 'OAuth2Session',
+    };
+    if (contentType) h['content-type'] = contentType;
+    return h;
+  }
+
+  async function discoverQueryId(opName) {
+    if (observed.ops[opName]?.queryId) return observed.ops[opName].queryId;
+    const scripts = [...document.querySelectorAll('script[src]')]
+      .map((s) => s.src)
+      .filter((s) => /twimg\.com\/responsive-web\/client-web/.test(s));
+    const reA = new RegExp(`queryId:["']([^"']+)["'][^}]{0,120}operationName:["']${opName}["']`);
+    const reB = new RegExp(`operationName:["']${opName}["'][^}]{0,120}queryId:["']([^"']+)["']`);
+    for (const src of scripts) {
+      try {
+        const res = await fetch(src, { credentials: 'omit' });
+        if (!res.ok) continue;
+        const txt = await res.text();
+        const m = txt.match(reA) || txt.match(reB);
+        if (m) {
+          observed.ops[opName] = { ...(observed.ops[opName] || {}), queryId: m[1] };
+          return m[1];
         }
-      }
-    })(el);
-    return out.trim();
+      } catch {}
+    }
+    return '';
   }
 
-  // A quoted post sits in a div[role=link] inside the article.
-  function inQuote(el, article) {
-    const q = el.closest('div[role="link"]');
-    return !!q && article.contains(q);
-  }
-  const own = (article, sel) => [...article.querySelectorAll(sel)].find((e) => !inQuote(e, article));
-  const quoted = (article, sel) => [...article.querySelectorAll(sel)].find((e) => inQuote(e, article));
-  // User-Name holds the display name, then "@handle · time".
-  const displayName = (block) => textOf(block.firstElementChild || block).split('\n')[0].trim();
-
-  function extract(article) {
-    // Ads have no timestamp link; skip them.
-    const time = own(article, 'a[href*="/status/"] time');
-    if (!time) return null;
-    const m = time.closest('a').getAttribute('href').match(/^\/([^/?#]+)\/status\/(\d+)/);
-    if (!m) return null;
-    const [, handle, id] = m;
-
-    const nameBlock = own(article, '[data-testid="User-Name"]');
-    const name = (nameBlock && displayName(nameBlock)) || handle;
-    const text = own(article, '[data-testid="tweetText"]');
-    const quoteText = quoted(article, '[data-testid="tweetText"]');
-    const quoteName = quoted(article, '[data-testid="User-Name"]');
-    const avatar = own(article, '[data-testid="Tweet-User-Avatar"] img');
-    const context = article.querySelector('[data-testid="socialContext"]');
-
-    const media = [];
-    const mediaEls = article.querySelectorAll(
-      '[data-testid="tweetPhoto"] img, [data-testid="videoPlayer"] video[poster], [data-testid="card.wrapper"] img'
-    );
-    for (const el of mediaEls) {
-      if (inQuote(el, article)) continue;
-      const src = el.tagName === 'VIDEO' ? el.getAttribute('poster') : el.currentSrc || el.src;
-      if (src && !src.startsWith('blob:') && !media.includes(src)) media.push(src);
-      if (media.length === 4) break;
+  async function executeIsolatedApi(cmd, payload = {}, signal) {
+    const ct0 = getCookie('ct0');
+    if (!ct0) {
+      return { ok: false, status: 401, error: 'Missing X session token (ct0). Please sign in to X.' };
     }
 
-    return {
-      id,
-      url: `https://x.com/${handle}/status/${id}`,
-      handle,
-      name,
-      avatar: avatar?.src || '',
-      text: text ? textOf(text) : '',
-      quote: quoteText
-        ? { name: quoteName ? displayName(quoteName) : '', text: textOf(quoteText) }
-        : null,
-      media,
-      context: context ? textOf(context) : '',
-      postedAt: time.getAttribute('datetime') || '',
-    };
+    if (cmd === 'unfollow') {
+      const params = new URLSearchParams();
+      if (payload?.userId) params.set('user_id', String(payload.userId));
+      else if (payload?.handle) params.set('screen_name', String(payload.handle).replace(/^@/, ''));
+      else return { ok: false, status: 400, error: 'Missing userId/handle' };
+
+      const res = await fetch(`${ORIGIN}/i/api/1.1/friendships/destroy.json`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildHeaders('application/x-www-form-urlencoded'),
+        body: params.toString(),
+        signal,
+      });
+      const json = await res.json().catch(() => null);
+      return actionsMod.evaluateUnfollowResponse(res.status, json, payload);
+    }
+
+    if (cmd === 'unbookmark') {
+      const tweetId = String(payload?.tweetId || '');
+      if (!tweetId) return { ok: false, status: 400, error: 'Missing tweetId' };
+      const qid = await discoverQueryId('DeleteBookmark');
+      if (!qid) {
+        return {
+          ok: false,
+          status: 0,
+          error: 'DeleteBookmark endpoint not calibrated yet; unbookmark one post on X to auto-detect.',
+        };
+      }
+      const res = await fetch(`${ORIGIN}/i/api/graphql/${qid}/DeleteBookmark`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildHeaders('application/json'),
+        body: JSON.stringify({ variables: { tweet_id: tweetId }, queryId: qid }),
+        signal,
+      });
+      const json = await res.json().catch(() => null);
+      return actionsMod.evaluateGraphqlResponse(res.status, json, 'DeleteBookmark');
+    }
+
+    if (cmd === 'syncPage') {
+      const op = payload?.op === 'Following' ? 'Following' : 'Bookmarks';
+      const tmpl = observed.ops[op];
+      if (!tmpl?.queryId || !tmpl?.features) {
+        return {
+          ok: false,
+          status: 0,
+          error: `Open X ${op === 'Following' ? 'Following' : 'Bookmarks'} page once to calibrate sync.`,
+        };
+      }
+      const vars = { ...(tmpl.variables || {}), count: 40 };
+      if (op === 'Following') {
+        if (!ME) return { ok: false, status: 401, error: 'Sign in to X to sync Following.' };
+        if ('userId' in vars || !('screenName' in vars)) vars.userId = ME;
+        if ('screenName' in vars) {
+          if (!selfHandle) {
+            return {
+              ok: false,
+              status: 0,
+              error: 'Open your own Following page once to identify your account.',
+            };
+          }
+          vars.screenName = selfHandle;
+        }
+      }
+      if (payload?.cursor) vars.cursor = payload.cursor;
+      else delete vars.cursor;
+
+      const u = new URL(`${ORIGIN}/i/api/graphql/${tmpl.queryId}/${op}`);
+      u.searchParams.set('variables', JSON.stringify(vars));
+      u.searchParams.set('features', JSON.stringify(tmpl.features));
+
+      const res = await fetch(u.href, {
+        method: 'GET',
+        credentials: 'include',
+        headers: buildHeaders(),
+        signal,
+      });
+      const json = await res.json().catch(() => null);
+      return actionsMod.evaluateGraphqlResponse(res.status, json, op);
+    }
+
+    return { ok: false, status: 400, error: `Unknown command: ${cmd}` };
   }
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window || event.origin !== ORIGIN) return;
+    const msg = event.data;
+    if (!msg || msg.source !== 'rewindxm-main') return;
+
+    if (msg.type === 'opTemplate' && msg.op && msg.template) {
+      observed.ops[msg.op] = msg.template;
+      if (msg.auth && String(msg.auth).startsWith('Bearer ')) observed.auth = msg.auth;
+      return;
+    }
+
+    if (msg.type === 'graphql') {
+      if (msg.op === 'Bookmarks') {
+        const { items } = graphql.parseBookmarksResponse(msg.data);
+        let changed = false;
+        for (const it of items) {
+          if (store.upsertBookmark(it)) changed = true;
+        }
+        if (changed) {
+          if (open && activeTab === 'bookmarks') scheduleRender();
+          updateTabBadges();
+        }
+      } else if (msg.op === 'Following') {
+        const parsed = graphql.parseFollowingResponse(msg.data);
+        if (!ME || !parsed.owner || String(parsed.owner.userId) !== String(ME)) return;
+        if (parsed.owner.handle) {
+          const nextHandle = repo.keyOfHandle(parsed.owner.handle);
+          if (nextHandle && nextHandle !== selfHandle) {
+            selfHandle = nextHandle;
+            scan();
+          }
+        }
+        let changed = false;
+        for (const u of parsed.users) {
+          if (store.upsertFollowing(u)) changed = true;
+        }
+        if (changed) {
+          if (open && activeTab === 'following') scheduleRender();
+          updateTabBadges();
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'mutation') {
+      if (msg.op === 'CreateBookmark' && msg.tweetId) {
+        const id = String(msg.tweetId);
+        const data = pendingBookmarks.get(id) || bookmarkFromArticle(id);
+        pendingBookmarks.delete(id);
+        if (data && store.upsertBookmark(data)) {
+          if (open && activeTab === 'bookmarks') scheduleRender();
+          updateTabBadges();
+        }
+      } else if (msg.op === 'DeleteBookmark' && msg.tweetId) {
+        const id = String(msg.tweetId);
+        pendingBookmarks.delete(id);
+        if (store.removeBookmark(id)) {
+          if (open && activeTab === 'bookmarks') scheduleRender();
+          updateTabBadges();
+        }
+      } else if (msg.op === 'Unfollow' && (msg.handle || msg.userId)) {
+        if (store.removeFollowing(msg.handle || msg.userId)) {
+          if (open && activeTab === 'following') scheduleRender();
+          updateTabBadges();
+        }
+      }
+    }
+  });
+
+  function bookmarkFromArticle(id) {
+    try {
+      const safe = String(id).replace(/[^0-9A-Za-z_]/g, '');
+      const link = document.querySelector(`a[href*="/status/${safe}"]`);
+      const article = link?.closest(TWEET_SEL);
+      return article ? extract.extractTweet(article) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  window.postMessage({ source: 'rewindxm-isolated', cmd: 'ready' }, ORIGIN);
 
   // ------------------------------------------------------------------ storage
 
-  let saveTimer = 0;
-  function scheduleSave() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(save, 800);
-  }
-  function sorted() {
-    return [...items.values()].sort((a, b) => b.seenAt - a.seenAt);
-  }
-  function save() {
-    if (!alive()) return;
-    const arr = sorted().slice(0, MAX_ITEMS);
-    if (arr.length < items.size) {
-      items.clear();
-      for (const it of arr) items.set(it.id, it);
-    }
-    chrome.storage.local.set({ items: arr }).catch(() => {});
-  }
+  let ready = false;
+  let applyingRemote = false;
+  let pendingOps = [];
+  let inflight = [];
+  let repoRetries = 0;
+  let cursors = {};
+  const flushTimers = { items: 0, bookmarks: 0, following: 0 };
 
-  // Merge what another x.com tab saved; the earliest sighting wins.
-  function merge(list) {
-    let changed = false;
-    for (const it of list || []) {
-      const prev = items.get(it.id);
-      if (!prev) {
-        items.set(it.id, it);
-        changed = true;
-      } else if (it.seenAt < prev.seenAt) {
-        prev.seenAt = it.seenAt;
-        changed = true;
-      }
-    }
-    return changed;
-  }
-
-  function record(article) {
-    if (!alive()) return;
-    const data = extract(article);
-    if (!data) return;
-    const prev = items.get(data.id);
-    if (prev) {
-      // Keep the first sighting time; take fields that have since loaded.
-      const next = { ...prev };
-      for (const [k, v] of Object.entries(data)) {
-        if (Array.isArray(v) ? v.length > prev[k].length : v && !prev[k]) next[k] = v;
-      }
-      if (JSON.stringify(next) === JSON.stringify(prev)) return;
-      items.set(data.id, next);
+  function onStoreChange(event) {
+    if (!ready || applyingRemote) return;
+    const { collection, op } = event;
+    if (op === 'upsert' && event.item) {
+      pendingOps.push({ collection, op, item: event.item });
+    } else if (op === 'remove' && event.id != null) {
+      pendingOps.push({ collection, op, id: event.id });
+    } else if (op === 'clear') {
+      pendingOps.push({ collection, op });
     } else {
-      items.set(data.id, { ...data, seenAt: Date.now() });
+      return;
     }
-    scheduleSave();
-    if (open) scheduleRender();
+    scheduleFlush(collection, collection === 'items' && op !== 'clear' ? 700 : 0);
+    if (collection === 'following' && open && activeTab === 'following') scheduleRender();
+    else if (collection === 'bookmarks' && open && activeTab === 'bookmarks') scheduleRender();
+    updateTabBadges();
   }
 
-  // ---------------------------------------------------------------- watching
+  function scheduleFlush(collection, delay) {
+    clearTimeout(flushTimers[collection]);
+    flushTimers[collection] = setTimeout(() => flushCollection(collection), delay);
+  }
 
-  // A post counts as seen once half of it (or 40% of the screen, for tall
-  // ones) is on screen. Images often arrive a moment later, so look again.
+  function flushCollection(collection) {
+    if (!alive()) return;
+    const ops = [];
+    pendingOps = pendingOps.filter((op) => {
+      if (op.collection !== collection) return true;
+      ops.push(op);
+      return false;
+    });
+    if (!ops.length) return;
+    const batch = { collection, ops };
+    inflight.push(batch);
+    chrome.runtime
+      .sendMessage({ type: 'repo', account: ACCOUNT, collection, ops })
+      .then((res) => {
+        inflight = inflight.filter((b) => b !== batch);
+        if (res?.ok) repoRetries = 0;
+        else retryBatch(batch);
+      })
+      .catch(() => retryBatch(batch));
+  }
+
+  function retryBatch(batch) {
+    pendingOps = [
+      ...batch.ops.map((op) => ({ collection: batch.collection, ...op })),
+      ...pendingOps,
+    ];
+    if (!alive()) return;
+    repoRetries = Math.min(repoRetries + 1, 5);
+    scheduleFlush(batch.collection, 1000 * repoRetries);
+  }
+
+  function flushAll() {
+    for (const collection of ['items', 'bookmarks', 'following']) {
+      clearTimeout(flushTimers[collection]);
+      flushCollection(collection);
+    }
+  }
+
+  function saveCursors() {
+    if (!alive()) return;
+    chrome.storage.local.set({ [repo.cursorKey(ACCOUNT)]: cursors }).catch(() => {});
+  }
+
+  function applyOpToStore(collection, op) {
+    if (op.op === 'clear') {
+      store.clearCollection(collection);
+      return;
+    }
+    if (collection === 'items') {
+      if (op.op === 'upsert' && op.item) store.upsertHistory(op.item);
+      else if (op.op === 'remove' && op.id != null) store.history.delete(String(op.id));
+    } else if (collection === 'bookmarks') {
+      if (op.op === 'upsert' && op.item) store.upsertBookmark(op.item);
+      else if (op.op === 'remove' && op.id != null) store.removeBookmark(op.id);
+    } else if (collection === 'following') {
+      if (op.op === 'upsert' && op.item) store.upsertFollowing(op.item);
+      else if (op.op === 'remove' && op.id != null) store.removeFollowing(op.id);
+    }
+  }
+
+  function replayOps(collection) {
+    const ops = [];
+    for (const batch of inflight) {
+      if (batch.collection === collection) ops.push(...batch.ops);
+    }
+    for (const op of pendingOps) {
+      if (op.collection === collection) ops.push(op);
+    }
+    if (!ops.length) return;
+    const prev = applyingRemote;
+    applyingRemote = true;
+    try {
+      for (const op of ops) applyOpToStore(collection, op);
+    } finally {
+      applyingRemote = prev;
+    }
+  }
+
+  addEventListener('pagehide', flushAll);
+  addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushAll();
+  });
+
+  // ----------------------------------------------------------- DOM watching
+
+  function recordTweetEl(article) {
+    if (!alive()) return;
+    const route = currentRoute();
+    if (route !== 'home' && route !== 'bookmarks') return;
+    if (article.dataset.rwRoute && article.dataset.rwRoute !== route) return;
+    if (!article.dataset.rwRoute) article.dataset.rwRoute = route;
+    const data = extract.extractTweet(article);
+    if (!data) return;
+
+    if (route === 'home') {
+      if (store.upsertHistory(data)) {
+        if (open && activeTab === 'rewind') scheduleRender();
+        updateTabBadges();
+      }
+    } else if (route === 'bookmarks') {
+      if (store.upsertBookmark(data)) {
+        if (open && activeTab === 'bookmarks') scheduleRender();
+        updateTabBadges();
+      }
+    }
+  }
+
+  function isSelfFollowingPage() {
+    const handle = shared.followingHandle(location.pathname);
+    if (!handle) return false;
+    if (!selfHandle) selfHandle = selfHandleFromDom();
+    return !!selfHandle && repo.keyOfHandle(handle) === selfHandle;
+  }
+
+  function recordUserCellEl(cell) {
+    if (!alive() || !isSelfFollowingPage()) return false;
+    const u = extract.extractUserCell(cell);
+    if (!u) return false;
+    if (store.upsertFollowing(u)) {
+      if (open && activeTab === 'following') scheduleRender();
+      updateTabBadges();
+    }
+    return true;
+  }
+
   const io = new IntersectionObserver(
     (entries) => {
-      if (!isHome()) return;
+      const route = currentRoute();
+      if (route !== 'home' && route !== 'bookmarks') return;
       for (const e of entries) {
         if (!e.isIntersecting) continue;
         const shown = e.intersectionRect.height;
         if (shown >= Math.min(e.boundingClientRect.height * 0.5, innerHeight * 0.4)) {
-          record(e.target);
+          recordTweetEl(e.target);
           const el = e.target;
-          setTimeout(() => el.isConnected && isHome() && record(el), 1500);
+          setTimeout(() => el.isConnected && recordTweetEl(el), 1500);
         }
       }
     },
     { threshold: [0, 0.25, 0.5, 0.75, 1] }
   );
-  const observed = new Set();
+
+  const observedTweets = new Set();
+  const observedUsers = new WeakSet();
   let scanQueued = false;
+
   function scan() {
     scanQueued = false;
-    for (const el of observed) {
+    for (const el of observedTweets) {
       if (!el.isConnected) {
         io.unobserve(el);
-        observed.delete(el);
+        observedTweets.delete(el);
       }
     }
-    for (const el of document.querySelectorAll(TWEET)) {
-      if (!observed.has(el)) {
-        observed.add(el);
-        io.observe(el);
+    const route = currentRoute();
+    for (const el of document.querySelectorAll(TWEET_SEL)) {
+      const time = el.querySelector('a[href*="/status/"] time');
+      const href = time?.closest('a')?.getAttribute('href') || '';
+      const id = href.match(/\/status\/(\d+)/)?.[1] || '';
+      if (el.dataset.rwId && el.dataset.rwId !== id) el.dataset.rwRoute = route;
+      if (!el.dataset.rwRoute) el.dataset.rwRoute = route;
+      if (id) el.dataset.rwId = id;
+    }
+    if (route === 'home' || route === 'bookmarks') {
+      for (const el of document.querySelectorAll(TWEET_SEL)) {
+        if (!observedTweets.has(el)) {
+          observedTweets.add(el);
+          io.observe(el);
+        }
+      }
+    } else if (route === 'following') {
+      if (!isSelfFollowingPage()) return;
+      for (const cell of document.querySelectorAll(USER_CELL_SEL)) {
+        if (!observedUsers.has(cell)) {
+          if (recordUserCellEl(cell)) observedUsers.add(cell);
+        }
       }
     }
   }
+
   const mo = new MutationObserver(() => {
     if (!alive()) {
       mo.disconnect();
@@ -193,233 +488,258 @@
     }
   });
 
+  // Capture live bookmark / removeBookmark clicks on any X page.
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (!alive()) return;
+      const btn = e.target?.closest?.('[data-testid="bookmark"], [data-testid="removeBookmark"]');
+      if (!btn) return;
+      const article = btn.closest(TWEET_SEL);
+      if (!article) return;
+      const data = extract.extractTweet(article);
+      if (!data) return;
+      if (btn.getAttribute('data-testid') === 'bookmark') {
+        pendingBookmarks.set(data.id, data);
+        setTimeout(() => pendingBookmarks.delete(data.id), 30000);
+      } else {
+        pendingBookmarks.delete(data.id);
+      }
+    },
+    true
+  );
+
+  // ----------------------------------------------------------- V2 Actions & Sync
+
+  let syncAborted = false;
+  let syncing = false;
+  let queueBusy = false;
+  let syncAbort = null;
+  let actionAbort = null;
+  let bannerMsg = null;
+
+  const queue = actionsMod.createActionQueue({
+    delayRange: [1500, 2800],
+    execute: (task) => {
+      actionAbort = new AbortController();
+      return executeIsolatedApi(task.kind, task.payload, actionAbort.signal);
+    },
+    onItemSuccess: (task) => {
+      if (task.kind === 'unbookmark') {
+        store.removeBookmark(task.id);
+        selectedIds.delete(task.id);
+      } else if (task.kind === 'unfollow') {
+        store.removeFollowing(task.id);
+        selectedIds.delete(task.id);
+      }
+      updateTabBadges();
+      if (open) scheduleRender();
+    },
+    onProgress: (st) => {
+      queueBusy = st.status === 'running';
+      if (st.status === 'running') {
+        bannerMsg = { kind: 'info', text: t('queueRunning', st.completed, st.total), cancellable: 'queue' };
+      } else if (st.status === 'rate_limited') {
+        bannerMsg = { kind: 'error', text: t('queueRateLimited', st.succeeded), cancellable: false };
+      } else if (st.status === 'auth_error') {
+        bannerMsg = { kind: 'error', text: st.error || 'Auth error', cancellable: false };
+      } else if (st.status === 'network_error') {
+        bannerMsg = { kind: 'error', text: t('queueNetworkError'), cancellable: false };
+      } else if (st.status === 'cancelled') {
+        bannerMsg = { kind: 'info', text: t('queueCancelled', st.succeeded), cancellable: false };
+      } else if (st.status === 'done') {
+        bannerMsg = { kind: st.failed ? 'error' : 'ok', text: t('queueDone', st.succeeded, st.failed), cancellable: false };
+      }
+      renderBanner();
+      renderToolbar();
+    },
+  });
+
+  function startQueue(tasks) {
+    if (syncing) {
+      bannerMsg = { kind: 'error', text: t('busySync'), cancellable: false };
+      renderBanner();
+      return;
+    }
+    if (queueBusy) return;
+    queue.run(tasks);
+  }
+
+  function stopQueue() {
+    actionAbort?.abort();
+    queue.cancel();
+  }
+
+  async function runAutoSync(op) {
+    if (syncing) return;
+    if (queueBusy) {
+      bannerMsg = { kind: 'error', text: t('busyQueue'), cancellable: false };
+      renderBanner();
+      return;
+    }
+    syncing = true;
+    syncAborted = false;
+    syncAbort = new AbortController();
+    bannerMsg = { kind: 'info', text: t('syncing'), cancellable: 'sync' };
+    renderBanner();
+    renderToolbar();
+
+    let cursor = cursors[op] || null;
+    const seenCursors = new Set(cursor ? [cursor] : []);
+    const MAX_PAGES = 25;
+    let totalAdded = 0;
+    let pagesFetched = 0;
+    let outcome = '';
+
+    try {
+      while (!syncAborted && pagesFetched < MAX_PAGES) {
+        const res = await executeIsolatedApi('syncPage', { op, cursor }, syncAbort.signal);
+        if (syncAborted) {
+          outcome = 'cancelled';
+          break;
+        }
+        if (!res.ok) {
+          outcome = 'error';
+          bannerMsg = { kind: 'error', text: res.error || `HTTP ${res.status}`, cancellable: false };
+          break;
+        }
+        pagesFetched++;
+        let pageAdded = 0;
+        let count = 0;
+        let nextCursor = null;
+        if (op === 'Bookmarks') {
+          const parsed = graphql.parseBookmarksResponse(res.data);
+          for (const it of parsed.items) if (store.upsertBookmark(it)) pageAdded++;
+          count = parsed.items.length;
+          nextCursor = parsed.cursor;
+        } else {
+          const parsed = graphql.parseFollowingResponse(res.data);
+          if (!ME || !parsed.owner || String(parsed.owner.userId) !== String(ME)) {
+            outcome = 'error';
+            bannerMsg = {
+              kind: 'error',
+              text: t('syncWrongAccount'),
+              cancellable: false,
+            };
+            break;
+          }
+          if (parsed.owner.handle) {
+            const nextHandle = repo.keyOfHandle(parsed.owner.handle);
+            if (nextHandle && nextHandle !== selfHandle) {
+              selfHandle = nextHandle;
+              scan();
+            }
+          }
+          for (const u of parsed.users) if (store.upsertFollowing(u)) pageAdded++;
+          count = parsed.users.length;
+          nextCursor = parsed.cursor;
+        }
+        totalAdded += pageAdded;
+        bannerMsg = { kind: 'info', text: `${t('syncing')} (+${totalAdded})`, cancellable: 'sync' };
+        renderBanner();
+        updateTabBadges();
+        if (open) scheduleRender();
+        if (!count) {
+          cursors[op] = '';
+          saveCursors();
+          outcome = 'done';
+          break;
+        }
+        if (!nextCursor || seenCursors.has(nextCursor)) {
+          cursors[op] = '';
+          saveCursors();
+          outcome = 'done';
+          break;
+        }
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
+        cursors[op] = cursor;
+        saveCursors();
+        if (pagesFetched >= MAX_PAGES) {
+          outcome = 'paused';
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+      if (syncAborted && outcome !== 'error') outcome = 'cancelled';
+    } catch (e) {
+      if (e?.name === 'AbortError') outcome = 'cancelled';
+      else {
+        outcome = 'error';
+        bannerMsg = { kind: 'error', text: String(e?.message || e), cancellable: false };
+      }
+    } finally {
+      if (outcome === 'cancelled') {
+        bannerMsg = { kind: 'info', text: t('queueCancelled', totalAdded), cancellable: false };
+      } else if (outcome === 'paused') {
+        bannerMsg = { kind: 'info', text: t('syncPaused', pagesFetched, totalAdded), cancellable: false };
+      } else if (outcome === 'done') {
+        bannerMsg = { kind: 'ok', text: `${t('syncNow')} +${totalAdded}`, cancellable: false };
+      }
+      syncing = false;
+      syncAbort = null;
+      renderBanner();
+      renderToolbar();
+      updateTabBadges();
+      if (open) render();
+    }
+  }
+
   // ---------------------------------------------------------------------- UI
 
-  const svg = (d, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
-  const ICON_REWIND = svg('M12 3.5a8.5 8.5 0 1 1-8.3 10.3h2.06A6.5 6.5 0 1 0 7.4 7.4L10 10H3.5V3.5l2.5 2.5A8.47 8.47 0 0 1 12 3.5Zm-1 4.25h1.75v4.27l3.13 1.8-.88 1.52-4-2.31V7.75Z');
-  const ICON_CLOSE = svg('M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4Z');
-  const ICON_SEARCH = svg('M10.25 3.75a6.5 6.5 0 1 0 3.96 11.65l4.32 4.32 1.41-1.41-4.32-4.32A6.5 6.5 0 0 0 10.25 3.75Zm-4.5 6.5a4.5 4.5 0 1 1 9 0 4.5 4.5 0 0 1-9 0Z', 'lead');
-  const ICON_TRASH = svg('M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h2l.8 10h6.4L16 9h2l-.95 12H6.95L6 9Zm4 1.5h1.5V17H10v-6.5Zm2.5 0H14V17h-1.5v-6.5Z');
-  const ICON_REPOST = 'M4.5 3.88 8.93 8.02 7.57 9.48 5.5 7.55V16c0 1.1.9 2 2 2H13v2H7.5c-2.21 0-4-1.79-4-4V7.55L1.43 9.48.07 8.02 4.5 3.88ZM16.5 6H11V4h5.5c2.21 0 4 1.79 4 4v8.45l2.07-1.93 1.36 1.46-4.43 4.14-4.43-4.14 1.36-1.46 2.07 1.93V8c0-1.1-.9-2-2-2Z';
-  const ICON_PLAY = svg('M8 5.14v13.72L19 12 8 5.14Z');
-  const ICON_OCR = svg('M3.5 3.5h5v2h-3v3h-2v-5Zm12 0h5v5h-2v-3h-3v-2Zm-12 12h2v3h3v2h-5v-5Zm15 0h2v5h-5v-2h3v-3ZM8 8h8v2h-3v6h-2v-6H8V8Z', 'glyph');
-
-  const CSS = `
-    :host { all: initial; }
-    :host {
-      --bg: #fff; --fg: #0f1419; --muted: #536471; --line: #eff3f4; --edge: #cfd9de;
-      --hover: rgba(15,20,25,.03); --press: rgba(15,20,25,.1); --field: #eff3f4; --accent: #1d9bf0; --danger: #f4212e;
-      --sheet-edge: transparent; --sheet-shadow: 0 0 30px rgba(101,119,134,.22), 0 0 4px rgba(101,119,134,.12);
-      --dock-bg: rgba(255,255,255,.85); --dock-glow: 0 0 15px rgba(101,119,134,.2), 0 0 3px 1px rgba(101,119,134,.15);
-      font: 15px/20px TwitterChirp, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-      color: var(--fg); -webkit-font-smoothing: antialiased;
-    }
-    :host([data-theme="dim"]) {
-      --bg: #15202b; --fg: #f7f9f9; --muted: #8b98a5; --line: #38444d; --edge: #536471;
-      --hover: rgba(247,249,249,.03); --press: rgba(247,249,249,.1); --field: #273340;
-      --sheet-edge: #38444d; --sheet-shadow: none;
-      --dock-bg: rgba(21,32,43,.65); --dock-glow: 0 0 15px rgba(255,255,255,.2), 0 0 3px 1px rgba(255,255,255,.15);
-    }
-    :host([data-theme="dark"]) {
-      --bg: #000; --fg: #e7e9ea; --muted: #71767b; --line: #2f3336; --edge: #4b4e52;
-      --hover: rgba(231,233,234,.03); --press: rgba(231,233,234,.1); --field: #202327;
-      --sheet-edge: #2f3336; --sheet-shadow: none;
-      --dock-bg: rgba(0,0,0,.65); --dock-glow: 0 0 15px rgba(255,255,255,.2), 0 0 3px 1px rgba(255,255,255,.15);
-    }
-    * { box-sizing: border-box; }
-    svg { width: 20px; height: 20px; fill: currentColor; display: block; flex: none; }
-    button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
-    :focus { outline: none; }
-    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-    /* Sits in X's own column of floating buttons (Grok, chat), same shape. */
-    .fab {
-      position: fixed; right: 20px; bottom: 20px; z-index: 2147483000;
-      width: 55px; height: 55px; border-radius: 16px; display: grid; place-items: center;
-      background: var(--dock-bg); color: var(--fg); border: 1px solid var(--edge); box-shadow: var(--dock-glow);
-      -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
-      transition: background-color .2s ease, transform .12s cubic-bezier(.23,1,.32,1);
-    }
-    .fab svg { width: 28px; height: 28px; }
-    .fab:active { transform: scale(.97); }
-    .fab[hidden] { display: none; }
-    @media (hover: hover) and (pointer: fine) { .fab:hover { background: var(--field); } }
-
-    .panel {
-      position: fixed; top: 0; right: 0; bottom: 0; z-index: 2147483001;
-      width: min(440px, 100vw); display: flex; flex-direction: column;
-      background: var(--bg); border-left: 1px solid var(--sheet-edge); box-shadow: var(--sheet-shadow);
-      transform: translateX(100%); visibility: hidden;
-      transition: transform .18s cubic-bezier(.23,1,.32,1), visibility 0s linear .18s;
-    }
-    .panel.open {
-      transform: none; visibility: visible;
-      transition: transform .26s cubic-bezier(.23,1,.32,1), visibility 0s;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .panel { transform: none; opacity: 0; transition: opacity .18s ease, visibility 0s linear .18s; }
-      .panel.open { opacity: 1; transition: opacity .18s ease, visibility 0s; }
-    }
-
-    header { padding: env(safe-area-inset-top, 0px) 16px 12px; border-bottom: 1px solid var(--line); }
-    .row { display: flex; align-items: center; gap: 4px; height: 53px; }
-    h2 { margin: 0; font-size: 20px; line-height: 24px; font-weight: 800; }
-    .count { margin-left: 6px; color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; }
-    .spacer { flex: 1; }
-    .icon {
-      height: 36px; min-width: 36px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      color: var(--fg); transition: background-color .2s ease, color .2s ease;
-    }
-    .icon:active { background: var(--press); }
-    .clear { color: var(--muted); }
-    .clear .label { display: none; font-size: 14px; font-weight: 700; }
-    .clear.armed { color: var(--danger); padding: 0 12px 0 10px; background: rgba(244,33,46,.1); }
-    .clear.armed .label { display: inline; }
-    @media (hover: hover) and (pointer: fine) {
-      .icon:hover { background: var(--hover); }
-      .clear:hover { color: var(--danger); background: rgba(244,33,46,.1); }
-    }
-    .field { position: relative; }
-    .field .lead { position: absolute; left: 16px; top: 12px; width: 18px; height: 18px; color: var(--muted); pointer-events: none; }
-    .search {
-      width: 100%; height: 42px; padding: 0 48px 0 44px; border-radius: 999px;
-      border: 1px solid transparent; background: var(--field); color: var(--fg); font: inherit; outline: none;
-    }
-    .search:focus { border-color: var(--accent); background: var(--bg); }
-    .search:focus + .lead { color: var(--accent); }
-    .search::placeholder { color: var(--muted); }
-    .search::-webkit-search-cancel-button { display: none; }
-    /* Text in images: a toggle at the end of the search box. While the
-       language data downloads, a ring around it fills up. */
-    .ocr {
-      position: absolute; right: 3px; top: 3px; width: 36px; height: 36px; border-radius: 999px;
-      display: grid; place-items: center; color: var(--muted); transition: background-color .2s ease, color .2s ease;
-    }
-    .ocr svg { grid-area: 1 / 1; }
-    .ocr .glyph { width: 18px; height: 18px; }
-    .ocr[aria-pressed="true"] { color: var(--accent); }
-    .ocr.error { color: var(--danger); }
-    .ocr:active { background: var(--press); }
-    .ring { width: 32px; height: 32px; transform: rotate(-90deg); opacity: 0; transition: opacity .2s ease; }
-    .ring circle { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-    .ring .track { opacity: .2; }
-    .ring .bar { stroke-dasharray: 100; transition: stroke-dashoffset .2s linear; }
-    .ocr.loading .ring { opacity: 1; }
-    @media (hover: hover) and (pointer: fine) { .ocr:hover { background: var(--hover); } }
-    .chips { display: flex; gap: 8px; margin: 12px -16px 0; padding: 0 16px; overflow-x: auto; scrollbar-width: none; }
-    .chips::-webkit-scrollbar { display: none; }
-    .chip {
-      flex: none; height: 32px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--edge);
-      font-size: 14px; line-height: 30px; font-weight: 700; color: var(--fg);
-      transition: background-color .12s ease, color .12s ease, border-color .12s ease;
-    }
-    .chip[aria-pressed="true"] { background: var(--fg); border-color: var(--fg); color: var(--bg); }
-    .chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    @media (hover: hover) and (pointer: fine) { .chip[aria-pressed="false"]:hover { background: var(--hover); } }
-
-    .list { flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding-bottom: env(safe-area-inset-bottom, 0px); }
-    .sep {
-      position: sticky; top: 0; z-index: 1; padding: 10px 16px 8px;
-      font-size: 13px; line-height: 16px; font-weight: 700; color: var(--muted);
-      background: var(--bg); border-bottom: 1px solid var(--line);
-    }
-    .card {
-      display: flex; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line);
-      color: inherit; text-decoration: none; transition: background-color .2s ease;
-    }
-    .card:focus-visible { outline-offset: -2px; }
-    @media (hover: hover) and (pointer: fine) { .card:hover { background: var(--hover); } }
-    .avatar {
-      width: 40px; height: 40px; border-radius: 50%; flex: none; object-fit: cover; background: var(--field);
-      display: grid; place-items: center; font-weight: 700; color: var(--muted); overflow: hidden;
-    }
-    .body { min-width: 0; flex: 1; }
-    .ctx { display: flex; align-items: center; gap: 6px; margin: -2px 0 2px; color: var(--muted); font-size: 13px; line-height: 16px; font-weight: 700; }
-    .ctx svg { width: 14px; height: 14px; }
-    .meta { display: flex; gap: 4px; white-space: nowrap; min-width: 0; }
-    .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
-    .handle, .ago { color: var(--muted); }
-    .handle { overflow: hidden; text-overflow: ellipsis; flex: 0 1000 auto; }
-    .ago { flex: none; }
-    .text {
-      margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere;
-      display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden;
-    }
-    .quote { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--edge); border-radius: 16px; font-size: 14px; line-height: 18px; }
-    .quote b { display: block; margin-bottom: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .quote span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .media {
-      position: relative; margin-top: 10px; display: grid; gap: 2px; aspect-ratio: 16 / 9;
-      border-radius: 16px; overflow: hidden; border: 1px solid var(--edge); background: var(--edge);
-    }
-    .media.n2, .media.n4 { grid-template-columns: 1fr 1fr; }
-    .media.n3 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
-    .media.n3 .cell:first-child { grid-row: span 2; }
-    .media.n4 { grid-template-rows: 1fr 1fr; }
-    .cell { position: relative; min-height: 0; background: var(--field); }
-    .cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .play {
-      position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%;
-      display: grid; place-items: center; background: rgba(15,20,25,.6); color: #fff; border: 2px solid #fff;
-    }
-    .play svg { width: 22px; height: 22px; margin-left: 2px; }
-    .note { padding: 56px 40px; text-align: center; color: var(--muted); }
-    .note svg { width: 40px; height: 40px; margin: 0 auto 12px; opacity: .6; }
-    .note p { margin: 0; }
-
-    /* Phones: the drawer covers the screen, controls are finger-sized, and
-       the search box is 16px so iOS doesn't zoom in on focus. */
-    @media (max-width: 500px) {
-      .panel { border-left: 0; box-shadow: none; }
-    }
-    @media (pointer: coarse) {
-      .icon { height: 44px; min-width: 44px; }
-      .search { height: 44px; font-size: 16px; }
-      .field .lead { top: 13px; }
-      .ocr { top: 4px; }
-      .chip { height: 36px; line-height: 34px; }
-      .fab { -webkit-tap-highlight-color: transparent; }
-      .card, .chip, .icon, .reset, .ocr { -webkit-tap-highlight-color: transparent; }
-    }
-    .note .reset {
-      margin-top: 16px; height: 36px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--edge);
-      color: var(--fg); font-size: 14px; font-weight: 700;
-    }
-  `;
-
-  // Drawer filters: [id, message key, test]. A video's poster is a
-  // video_thumb (GIFs too); a link card's picture is not an image of the post.
-  const isVideo = (src) => /video_thumb/.test(src);
-  const isImage = (src) => !isVideo(src) && !/\/card_img\//.test(src);
-  const FILTERS = [
+  const REWIND_FILTERS = [
     ['all', 'filterAll', () => true],
-    ['images', 'filterImages', (i) => i.media.some(isImage)],
-    ['videos', 'filterVideos', (i) => i.media.some(isVideo)],
+    ['images', 'filterImages', (i) => (i.media || []).some(shared.isImage)],
+    ['videos', 'filterVideos', (i) => (i.media || []).some(shared.isVideo)],
     ['quotes', 'filterQuotes', (i) => !!i.quote],
     ['reposts', 'filterReposts', (i) => !!i.context],
+  ];
+  const BOOKMARK_FILTERS = [
+    ['all', 'filterAll'],
+    ['images', 'filterImages'],
+    ['videos', 'filterVideos'],
+    ['quotes', 'filterQuotes'],
+    ['tagged', 'filterTagged'],
+    ['noted', 'filterNoted'],
+  ];
+  const FOLLOWING_FILTERS = [
+    ['all', 'filterAll'],
+    ['mutual', 'filterMutual'],
+    ['not_mutual', 'filterNotMutual'],
+    ['inactive', 'filterInactive'],
+    ['tagged', 'filterTagged'],
+    ['noted', 'filterNoted'],
   ];
 
   const host = document.createElement('div');
   host.id = 'x-rewind';
   const root = host.attachShadow({ mode: 'open' });
-  root.innerHTML = `<style>${CSS}</style>
-    <button class="fab" hidden aria-label="${t('title')}" title="${t('title')}">${ICON_REWIND}</button>
-    <aside class="panel" role="dialog" aria-label="${t('title')}">
+  root.innerHTML = `<style>${ui.CSS}</style>
+    <button class="fab" hidden aria-label="${t('title')}" title="${t('title')}">${ui.ICONS.REWIND}</button>
+    <aside class="panel" role="dialog" aria-modal="true" aria-label="${t('title')}">
       <header>
         <div class="row">
           <h2>${t('title')}</h2><span class="count"></span><span class="spacer"></span>
-          <button class="icon clear" aria-label="${t('clear')}" title="${t('clear')}">${ICON_TRASH}<span class="label">${t('confirmClear')}</span></button>
-          <button class="icon close" aria-label="${t('close')}" title="${t('close')}">${ICON_CLOSE}</button>
+          <button class="icon clear" aria-label="${t('clear')}" title="${t('clear')}">${ui.ICONS.TRASH}<span class="label">${t('confirmClear')}</span></button>
+          <button class="icon close" aria-label="${t('close')}" title="${t('close')}">${ui.ICONS.CLOSE}</button>
+        </div>
+        <div class="tabs" role="tablist">
+          <button class="tab" role="tab" data-tab="rewind" tabindex="0" aria-selected="true">${t('tabRewind')} <span class="badge" data-b="rewind"></span></button>
+          <button class="tab" role="tab" data-tab="bookmarks" tabindex="-1" aria-selected="false">${t('tabBookmarks')} <span class="badge" data-b="bookmarks"></span></button>
+          <button class="tab" role="tab" data-tab="following" tabindex="-1" aria-selected="false">${t('tabFollowing')} <span class="badge" data-b="following"></span></button>
         </div>
         <div class="field">
-          <input class="search" type="search" placeholder="${t('search')}" autocomplete="off" spellcheck="false">${ICON_SEARCH}
-          <button class="ocr" aria-pressed="false" aria-label="${t('ocr')}" title="${t('ocr')}">${ICON_OCR}<svg class="ring" viewBox="0 0 32 32" aria-hidden="true"><circle class="track" cx="16" cy="16" r="15"/><circle class="bar" cx="16" cy="16" r="15" pathLength="100" stroke-dashoffset="100"/></svg></button>
+          <input class="search" type="search" placeholder="${t('search')}" autocomplete="off" spellcheck="false">${ui.ICONS.SEARCH}
+          <button class="ocr" aria-pressed="false" aria-label="${t('ocr')}" title="${t('ocr')}">${ui.ICONS.OCR}<svg class="ring" viewBox="0 0 32 32" aria-hidden="true"><circle class="track" cx="16" cy="16" r="15"/><circle class="bar" cx="16" cy="16" r="15" pathLength="100" stroke-dashoffset="100"/></svg></button>
         </div>
-        <div class="chips" role="group" aria-label="${t('filter')}">${FILTERS.map(([id, key]) =>
-          `<button class="chip" data-f="${id}" aria-pressed="false">${t(key)}</button>`).join('')}</div>
+        <div class="chips" role="group" aria-label="${t('filter')}"></div>
+        <div class="tagbar" hidden></div>
+        <div class="toolbar" hidden></div>
       </header>
+      <div class="status-banner" role="status" aria-live="polite" hidden><span class="sb-text"></span><button class="tbtn sb-stop" hidden>${t('stopSync')}</button></div>
       <div class="list"></div>
     </aside>`;
+
   const $ = (s) => root.querySelector(s);
   const fab = $('.fab');
   const panel = $('.panel');
@@ -428,23 +748,57 @@
   const count = $('.count');
   const clearBtn = $('.clear');
   const chips = $('.chips');
+  const tagbar = $('.tagbar');
+  const toolbar = $('.toolbar');
+  const banner = $('.status-banner');
   const ocrBtn = $('.ocr');
   const ring = $('.ring .bar');
+
+  let activeTab = 'rewind';
   let filter = 'all';
-  function setFilter(id, save) {
-    if (!FILTERS.some(([f]) => f === id)) id = 'all';
-    filter = id;
-    for (const c of chips.children) c.setAttribute('aria-pressed', String(c.dataset.f === id));
-    if (save && alive()) chrome.storage.local.set({ filter: id }).catch(() => {});
+  let activeTag = '';
+  let selectMode = false;
+  const selectedIds = new Set();
+  let editingId = '';
+  let armedBatch = false;
+  let armedSingleId = '';
+  let armedTimer = 0;
+
+  function disarmArmed() {
+    clearTimeout(armedTimer);
+    armedBatch = false;
+    armedSingleId = '';
   }
 
-  // Text read from images (src -> text), and how the reading is going.
+  function clearSelection() {
+    if (!selectedIds.size) return;
+    selectedIds.clear();
+    disarmArmed();
+    renderToolbar();
+  }
+
   let ocr = {};
   let ocrOn = false;
   let ocrState = null;
+
+  let open = false;
+  let lastFocus = null;
+  let pages = 1;
+  let shown = [];
+
+  function updateTabBadges() {
+    const bR = root.querySelector('[data-b="rewind"]');
+    const bB = root.querySelector('[data-b="bookmarks"]');
+    const bF = root.querySelector('[data-b="following"]');
+    if (bR) bR.textContent = store.history.size ? String(store.history.size) : '';
+    if (bB) bB.textContent = store.bookmarks.size ? String(store.bookmarks.size) : '';
+    if (bF) bF.textContent = store.following.size ? String(store.following.size) : '';
+  }
+
   function showOcr() {
     const phase = ocrOn ? ocrState?.phase : '';
     const loading = phase === 'download';
+    ocrBtn.hidden = activeTab === 'following';
     ocrBtn.setAttribute('aria-pressed', String(ocrOn));
     ocrBtn.classList.toggle('loading', loading);
     ocrBtn.classList.toggle('error', phase === 'error');
@@ -455,16 +809,181 @@
       : t('ocr');
   }
 
-  function h(tag, props, ...kids) {
-    const el = document.createElement(tag);
-    for (const [k, v] of Object.entries(props || {})) {
-      if (k === 'class') el.className = v;
-      else if (k === 'text') el.textContent = v;
-      else if (k === 'html') el.innerHTML = v;
-      else el.setAttribute(k, v);
+  function cssAttr(value) {
+    return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
+  function captureFocus(container) {
+    const el = root.activeElement;
+    if (!el || !container.contains(el)) return null;
+    for (const attr of [
+      'data-edit',
+      'data-single',
+      'data-sel',
+      'data-tag',
+      'data-act',
+      'data-ed-save',
+      'data-ed-cancel',
+    ]) {
+      if (el.hasAttribute(attr)) return { attr, value: el.getAttribute(attr) };
     }
-    for (const k of kids) if (k) el.append(k);
-    return el;
+    return null;
+  }
+
+  function restoreFocus(focus, container) {
+    if (!focus) return;
+    const el = container.querySelector(`[${focus.attr}="${cssAttr(focus.value)}"]`);
+    if (el) {
+      el.focus();
+      return;
+    }
+    if (focus.attr === 'data-ed-save' || focus.attr === 'data-ed-cancel') {
+      container.querySelector(`[data-edit="${cssAttr(focus.value)}"]`)?.focus();
+    }
+  }
+
+  function renderBanner() {
+    if (!bannerMsg) {
+      banner.hidden = true;
+      return;
+    }
+    banner.hidden = false;
+    banner.className = `status-banner ${bannerMsg.kind === 'error' ? 'error' : bannerMsg.kind === 'ok' ? 'ok' : ''}`;
+    banner.querySelector('.sb-text').textContent = bannerMsg.text;
+    const stopBtn = banner.querySelector('.sb-stop');
+    stopBtn.hidden = !bannerMsg.cancellable;
+    stopBtn.dataset.stop = bannerMsg.cancellable || '';
+  }
+
+  function filtersForTab(tab) {
+    if (tab === 'bookmarks') return BOOKMARK_FILTERS;
+    if (tab === 'following') return FOLLOWING_FILTERS;
+    return REWIND_FILTERS;
+  }
+
+  function renderChips() {
+    const defs = filtersForTab(activeTab);
+    if (!defs.some(([id]) => id === filter)) filter = 'all';
+    chips.innerHTML = defs
+      .map(([id, key]) => `<button class="chip" data-f="${id}" aria-pressed="${String(id === filter)}">${t(key)}</button>`)
+      .join('');
+  }
+
+  function renderTagbar() {
+    if (activeTab === 'rewind') {
+      tagbar.hidden = true;
+      return;
+    }
+    const tags = store.allTags(activeTab);
+    if (!tags.length) {
+      tagbar.hidden = true;
+      activeTag = '';
+      return;
+    }
+    if (activeTag && !tags.some((x) => x.tag === activeTag)) activeTag = '';
+    tagbar.hidden = false;
+    const focus = captureFocus(tagbar);
+    tagbar.replaceChildren(
+      ...tags.map(({ tag, count: c }) =>
+        ui.h(
+          'button',
+          { class: 'tag-chip', 'data-tag': tag, 'aria-pressed': String(activeTag === tag) },
+          `#${tag} (${c})`
+        )
+      )
+    );
+    restoreFocus(focus, tagbar);
+  }
+
+  function renderToolbar() {
+    if (activeTab === 'rewind') {
+      toolbar.hidden = true;
+      return;
+    }
+    toolbar.hidden = false;
+    const frag = document.createDocumentFragment();
+    frag.append(
+      ui.h('button', {
+        class: `tbtn primary`,
+        'data-act': syncing ? 'stop-sync' : 'sync',
+        disabled: !syncing && queueBusy,
+        text: syncing ? t('stopSync') : t('syncNow'),
+      }),
+      ui.h('button', {
+        class: `tbtn ${selectMode ? 'active' : ''}`,
+        'data-act': 'toggle-select',
+        disabled: syncing,
+        text: selectMode ? t('cancelSelect') : t('selectMode'),
+      })
+    );
+
+    if (selectMode) {
+      frag.append(
+        ui.h('button', {
+          class: 'tbtn',
+          'data-act': 'select-all',
+          disabled: syncing,
+          text: t('selectAll'),
+        })
+      );
+      if (selectedIds.size > 0) {
+        const label =
+          activeTab === 'bookmarks'
+            ? t('batchUnbookmark', selectedIds.size)
+            : t('batchUnfollow', selectedIds.size);
+        frag.append(
+          ui.h('button', {
+            class: `tbtn danger ${armedBatch ? 'armed' : ''}`,
+            'data-act': 'batch-exec',
+            disabled: syncing,
+            text: armedBatch ? t('confirmAction') : label,
+          })
+        );
+      }
+    } else {
+      frag.append(
+        ui.h('button', { class: 'tbtn', 'data-act': 'export-json', text: t('exportJson') }),
+        ui.h('button', { class: 'tbtn', 'data-act': 'export-md', text: t('exportMd') })
+      );
+    }
+    const focus = captureFocus(toolbar);
+    toolbar.replaceChildren(frag);
+    restoreFocus(focus, toolbar);
+  }
+
+  function setFilter(id, saveFlag) {
+    const defs = filtersForTab(activeTab);
+    if (!defs.some(([f]) => f === id)) id = 'all';
+    filter = id;
+    for (const c of chips.children) c.setAttribute('aria-pressed', String(c.dataset.f === id));
+    if (saveFlag && activeTab === 'rewind' && alive()) {
+      chrome.storage.local.set({ filter: id }).catch(() => {});
+    }
+  }
+
+  function setTab(tab) {
+    activeTab = tab;
+    activeTag = '';
+    selectMode = false;
+    selectedIds.clear();
+    editingId = '';
+    disarmArmed();
+    disarmClear();
+    pages = 1;
+    list.scrollTop = 0;
+
+    for (const el of root.querySelectorAll('.tab')) {
+      const selected = el.dataset.tab === tab;
+      el.setAttribute('aria-selected', String(selected));
+      el.setAttribute('tabindex', selected ? '0' : '-1');
+    }
+    search.placeholder =
+      tab === 'bookmarks' ? t('searchBookmarks') : tab === 'following' ? t('searchFollowing') : t('search');
+    showOcr();
+    renderChips();
+    renderTagbar();
+    renderToolbar();
+    render();
   }
 
   const lang = chrome.i18n.getUILanguage();
@@ -472,7 +991,7 @@
   const clock = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' });
   const dayFmt = new Intl.DateTimeFormat(lang, { month: 'short', day: 'numeric' });
   const yearFmt = new Intl.DateTimeFormat(lang, { year: 'numeric', month: 'short', day: 'numeric' });
-  // When the post was written, the way X shows it: relative for a day, then a date.
+
   function posted(ts) {
     const s = Math.round((ts - Date.now()) / 1000);
     if (s > -60) return rtf.format(0, 'second');
@@ -480,6 +999,7 @@
     if (s > -86400) return rtf.format(Math.round(s / 3600), 'hour');
     return (new Date(ts).getFullYear() === new Date().getFullYear() ? dayFmt : yearFmt).format(ts);
   }
+
   function sessionLabel(ts) {
     const d = new Date(ts);
     const today = new Date();
@@ -488,77 +1008,287 @@
     return `${day} ${clock.format(d)}`;
   }
 
-  function avatar(it) {
-    if (it.avatar) return h('img', { class: 'avatar', src: it.avatar, loading: 'lazy', alt: '' });
-    return h('div', { class: 'avatar', text: [...(it.name || it.handle)][0]?.toUpperCase() || '' });
+  function avatarEl(it) {
+    if (it.avatar) return ui.h('img', { class: 'avatar', src: it.avatar, loading: 'lazy', alt: '' });
+    return ui.h('div', { class: 'avatar', text: [...(it.name || it.handle || '?')][0]?.toUpperCase() || '' });
   }
 
-  function card(it) {
-    const media = it.media.length
-      ? h('div', { class: `media n${it.media.length}` },
-          ...it.media.map((src) => h('div', { class: 'cell' },
-            h('img', { src, loading: 'lazy', alt: '', referrerpolicy: 'no-referrer' }),
-            isVideo(src) ? h('div', { class: 'play', html: ICON_PLAY }) : null)))
+  function tweetCard(it, withManage) {
+    const media = it.media?.length
+      ? ui.h(
+          'div',
+          { class: `media n${it.media.length}` },
+          ...it.media.map((src) =>
+            ui.h(
+              'div',
+              { class: 'cell' },
+              ui.h('img', { src, loading: 'lazy', alt: '', referrerpolicy: 'no-referrer' }),
+              shared.isVideo(src) ? ui.h('div', { class: 'play', html: ui.ICONS.PLAY }) : null
+            )
+          )
+        )
       : null;
     const when = Date.parse(it.postedAt);
-    return h('a', { class: 'card', href: it.url, target: '_blank', rel: 'noopener' },
-      avatar(it),
-      h('div', { class: 'body' },
-        it.context ? h('div', { class: 'ctx', html: svg(ICON_REPOST) }, it.context) : null,
-        h('div', { class: 'meta' },
-          h('span', { class: 'name', text: it.name }),
-          h('span', { class: 'handle', text: `@${it.handle}` }),
-          h('span', { class: 'ago', text: `· ${posted(Number.isNaN(when) ? it.seenAt : when)}` })),
-        it.text ? h('div', { class: 'text', text: it.text }) : null,
-        it.quote ? h('div', { class: 'quote' }, it.quote.name ? h('b', { text: it.quote.name }) : null, h('span', { text: it.quote.text })) : null,
-        media));
+    const tsFallback = it.seenAt || it.bookmarkedAt || Date.now();
+
+    const body = ui.h(
+      'div',
+      { class: 'body' },
+      it.context ? ui.h('div', { class: 'ctx', html: ui.svg(ui.ICONS.REPOST_PATH) }, it.context) : null,
+      ui.h(
+        'div',
+        { class: 'meta' },
+        ui.h('span', { class: 'name', dir: 'auto', text: it.name }),
+        ui.h('span', { class: 'handle', text: `@${it.handle}` }),
+        ui.h('span', { class: 'ago', text: `· ${posted(Number.isNaN(when) ? tsFallback : when)}` })
+      ),
+      it.text ? ui.h('div', { class: 'text', dir: 'auto', text: it.text }) : null,
+      it.quote
+        ? ui.h(
+            'div',
+            { class: 'quote' },
+            it.quote.name ? ui.h('b', { dir: 'auto', text: it.quote.name }) : null,
+            ui.h('span', { dir: 'auto', text: it.quote.text })
+          )
+        : null,
+      media,
+      withManage && it.tags?.length
+        ? ui.h('div', { class: 'pills' }, ...it.tags.map((tg) => ui.h('span', { class: 'pill tag', text: `#${tg}` })))
+        : null,
+      withManage && it.note ? ui.h('div', { class: 'note-box', dir: 'auto', text: it.note }) : null
+    );
+
+    const anchor = ui.h('a', { class: 'card', href: it.url, target: '_blank', rel: 'noopener' }, avatarEl(it), body);
+    if (!withManage) return anchor;
+
+    const wrap = ui.h('div', { class: 'card-wrap', 'data-id': it.id });
+    if (selectMode) {
+      const row = ui.h('div', { style: 'display:flex;align-items:flex-start;padding-left:12px;' },
+        ui.h('input', {
+          class: 'sel-box',
+          type: 'checkbox',
+          'data-sel': it.id,
+          checked: selectedIds.has(it.id),
+          'aria-label': t('selectItem', it.name || it.handle),
+        }),
+        anchor
+      );
+      anchor.style.flex = '1';
+      anchor.style.paddingLeft = '8px';
+      wrap.append(row);
+    } else {
+      wrap.append(anchor);
+    }
+
+    const armed = armedSingleId === it.id;
+    wrap.append(
+      ui.h(
+        'div',
+        { class: 'card-actions' },
+        ui.h('button', { class: 'tbtn', 'data-edit': it.id, text: t('editMeta') }),
+        ui.h('button', {
+          class: `tbtn danger ${armed ? 'armed' : ''}`,
+          'data-single': it.id,
+          text: armed ? t('confirmAction') : t('unbookmark'),
+        })
+      )
+    );
+
+    if (editingId === it.id) {
+      wrap.append(renderMetaEditor(it.id, it.tags || [], it.note || ''));
+    }
+    return wrap;
   }
 
-  let open = false;
-  let pages = 1;
-  let shown = [];
+  function followingCard(u) {
+    const key = storeMod.keyOfHandle(u.handle);
+    const pills = [];
+    if (u.followsYou === true) pills.push(ui.h('span', { class: 'pill mutual', text: t('followsYou') }));
+    if (u.lastSeenInHomeAt) {
+      pills.push(ui.h('span', { class: 'pill', text: `${t('seenInHome')} · ${posted(u.lastSeenInHomeAt)}` }));
+    } else {
+      pills.push(ui.h('span', { class: 'pill', text: t('neverSeenInHome') }));
+    }
+    for (const tg of u.tags || []) pills.push(ui.h('span', { class: 'pill tag', text: `#${tg}` }));
 
-  // Whether there is a space between Chinese or Japanese and a word or a
-  // number varies by writer, and text read from images always has one; it
-  // shouldn't decide whether a search matches.
-  const CJK = '\\u2e80-\\u9fff\\uac00-\\ud7af\\uf900-\\ufaff\\uff00-\\uffef';
-  const NEAR_CJK = new RegExp(`(?<=[${CJK}])\\s+|\\s+(?=[${CJK}])`, 'g');
-  const norm = (s) => s.toLowerCase().replace(NEAR_CJK, '');
+    const anchor = ui.h(
+      'a',
+      { class: 'card', href: `https://x.com/${encodeURIComponent(u.handle)}`, target: '_blank', rel: 'noopener' },
+      avatarEl(u),
+      ui.h(
+        'div',
+        { class: 'body' },
+        ui.h(
+          'div',
+          { class: 'meta' },
+          ui.h('span', { class: 'name', dir: 'auto', text: u.name || u.handle }),
+          ui.h('span', { class: 'handle', text: `@${u.handle}` })
+        ),
+        u.bio ? ui.h('div', { class: 'text', dir: 'auto', text: u.bio }) : null,
+        pills.length ? ui.h('div', { class: 'pills' }, ...pills) : null,
+        u.note ? ui.h('div', { class: 'note-box', dir: 'auto', text: u.note }) : null
+      )
+    );
+
+    const wrap = ui.h('div', { class: 'card-wrap', 'data-id': key });
+    if (selectMode) {
+      const row = ui.h('div', { style: 'display:flex;align-items:flex-start;padding-left:12px;' },
+        ui.h('input', {
+          class: 'sel-box',
+          type: 'checkbox',
+          'data-sel': key,
+          checked: selectedIds.has(key),
+          'aria-label': t('selectItem', u.name || u.handle),
+        }),
+        anchor
+      );
+      anchor.style.flex = '1';
+      anchor.style.paddingLeft = '8px';
+      wrap.append(row);
+    } else {
+      wrap.append(anchor);
+    }
+
+    const armed = armedSingleId === key;
+    wrap.append(
+      ui.h(
+        'div',
+        { class: 'card-actions' },
+        ui.h('button', { class: 'tbtn', 'data-edit': key, text: t('editMeta') }),
+        ui.h('button', {
+          class: `tbtn danger ${armed ? 'armed' : ''}`,
+          'data-single': key,
+          text: armed ? t('confirmAction') : t('unfollow'),
+        })
+      )
+    );
+
+    if (editingId === key) {
+      wrap.append(renderMetaEditor(key, u.tags || [], u.note || ''));
+    }
+    return wrap;
+  }
+
+  function renderMetaEditor(id, tags, note) {
+    return ui.h(
+      'div',
+      { class: 'meta-editor', 'data-editor-for': id },
+      ui.h('input', {
+        class: 'ed-tags',
+        type: 'text',
+        placeholder: t('tagsPlaceholder'),
+        value: (tags || []).join(', '),
+      }),
+      ui.h('textarea', {
+        class: 'ed-note',
+        rows: '2',
+        placeholder: t('notePlaceholder'),
+        text: note || '',
+      }),
+      ui.h(
+        'div',
+        { class: 'ed-row' },
+        ui.h('button', { class: 'tbtn', 'data-ed-cancel': id, text: t('cancelSelect') }),
+        ui.h('button', { class: 'tbtn primary', 'data-ed-save': id, text: t('save') })
+      )
+    );
+  }
 
   function render() {
-    const q = norm(search.value.trim());
-    shown = sorted();
-    if (filter !== 'all') shown = shown.filter(FILTERS.find(([f]) => f === filter)[2]);
-    if (q) {
-      shown = shown.filter((i) =>
-        norm(`${i.name}\n${i.handle}\n${i.text}\n${i.context}\n${i.quote ? `${i.quote.name}\n${i.quote.text}` : ''}${
-          ocrOn ? i.media.map((src) => `\n${ocr[src] || ''}`).join('') : ''}`).includes(q)
-      );
-    }
-    count.textContent = shown.length ? String(shown.length) : '';
+    const q = search.value.trim();
+    const frag = document.createDocumentFragment();
 
-    // New posts land on top; keep what the reader is looking at in place.
+    if (activeTab === 'rewind') {
+      shown = store.sortedHistory();
+      if (filter !== 'all') {
+        const fn = REWIND_FILTERS.find(([f]) => f === filter)?.[2];
+        if (fn) shown = shown.filter(fn);
+      }
+      const nq = shared.norm(q);
+      if (nq) {
+        shown = shown.filter((i) =>
+          shared
+            .norm(
+              `${i.name}\n${i.handle}\n${i.text}\n${i.context}\n${
+                i.quote ? `${i.quote.name}\n${i.quote.text}` : ''
+              }${ocrOn ? (i.media || []).map((src) => `\n${ocr[src] || ''}`).join('') : ''}`
+            )
+            .includes(nq)
+        );
+      }
+      count.textContent = shown.length ? String(shown.length) : '';
+      let last = 0;
+      for (const it of shown.slice(0, pages * PAGE)) {
+        if (!last || last - it.seenAt > SESSION_GAP) {
+          frag.append(ui.h('div', { class: 'sep', text: sessionLabel(it.seenAt) }));
+        }
+        last = it.seenAt;
+        frag.append(tweetCard(it, false));
+      }
+      if (!shown.length) {
+        frag.append(
+          ui.h(
+            'div',
+            { class: 'note', html: store.history.size ? ui.ICONS.SEARCH.replace(' class="lead"', '') : ui.ICONS.REWIND },
+            ui.h('p', { text: store.history.size ? t('noMatch') : t('empty') }),
+            store.history.size && filter !== 'all' ? ui.h('button', { class: 'reset', text: t('showAll') }) : null
+          )
+        );
+      }
+    } else if (activeTab === 'bookmarks') {
+      shown = store.filterBookmarks({ query: q, filter, tag: activeTag, ocr, ocrOn });
+      count.textContent = shown.length ? String(shown.length) : '';
+      for (const it of shown.slice(0, pages * PAGE)) {
+        frag.append(tweetCard(it, true));
+      }
+      if (!shown.length) {
+        frag.append(
+          ui.h(
+            'div',
+            { class: 'note', html: store.bookmarks.size ? ui.ICONS.SEARCH.replace(' class="lead"', '') : ui.ICONS.BOOKMARK },
+            ui.h('p', { text: store.bookmarks.size ? t('noMatch') : t('emptyBookmarks') }),
+            store.bookmarks.size && (filter !== 'all' || activeTag)
+              ? ui.h('button', { class: 'reset', text: t('showAll') })
+              : ui.h('a', { class: 'nav-btn', href: 'https://x.com/i/bookmarks', text: t('openBookmarksPage') })
+          )
+        );
+      }
+    } else {
+      shown = store.filterFollowing({ query: q, filter, tag: activeTag });
+      count.textContent = shown.length ? String(shown.length) : '';
+      for (const u of shown.slice(0, pages * PAGE)) {
+        frag.append(followingCard(u));
+      }
+      if (!shown.length) {
+        frag.append(
+          ui.h(
+            'div',
+            { class: 'note', html: store.following.size ? ui.ICONS.SEARCH.replace(' class="lead"', '') : ui.ICONS.USERS },
+            ui.h('p', { text: store.following.size ? t('noMatch') : t('emptyFollowing') }),
+            store.following.size && (filter !== 'all' || activeTag)
+              ? ui.h('button', { class: 'reset', text: t('showAll') })
+              : null
+          )
+        );
+      }
+    }
+
     const top = list.scrollTop;
     const before = list.scrollHeight;
-    const frag = document.createDocumentFragment();
-    let last = 0;
-    for (const it of shown.slice(0, pages * PAGE)) {
-      if (!last || last - it.seenAt > SESSION_GAP) frag.append(h('div', { class: 'sep', text: sessionLabel(it.seenAt) }));
-      last = it.seenAt;
-      frag.append(card(it));
-    }
-    if (!shown.length) {
-      frag.append(h('div', { class: 'note', html: items.size ? ICON_SEARCH.replace(' class="lead"', '') : ICON_REWIND },
-        h('p', { text: items.size ? t('noMatch') : t('empty') }),
-        items.size && filter !== 'all' ? h('button', { class: 'reset', text: t('showAll') }) : null));
-    }
+    const focus = captureFocus(list);
     list.replaceChildren(frag);
-    if (top > 0) list.scrollTop = top + (list.scrollHeight - before);
+    restoreFocus(focus, list);
+    if (top > 0 && activeTab === 'rewind') list.scrollTop = top + (list.scrollHeight - before);
   }
+
   let renderTimer = 0;
   function scheduleRender() {
     clearTimeout(renderTimer);
-    renderTimer = setTimeout(render, 300);
+    renderTimer = setTimeout(() => {
+      renderTagbar();
+      renderToolbar();
+      render();
+    }, 250);
   }
 
   function theme() {
@@ -567,11 +1297,12 @@
     host.dataset.theme = r + g + b > 600 ? 'light' : r + g + b < 10 ? 'dark' : 'dim';
   }
 
-  // Stack the button on top of X's own floating buttons (Grok, chat) so it
-  // never covers them; with none on screen it takes the corner.
-  // On a phone X has a tab bar along the bottom and a compose button above it.
   const DOCK = '[data-testid="GrokDrawerHeader"], [data-testid="chat-drawer-main"], [data-testid^="FloatingActionButtons"]';
   const TAB_BAR = '[data-testid="BottomBar"]';
+  function isFabRoute() {
+    const r = currentRoute();
+    return r === 'home' || r === 'bookmarks' || r === 'following';
+  }
   function place() {
     let top = Infinity;
     let right = 0;
@@ -594,41 +1325,171 @@
   function setOpen(v) {
     open = v;
     if (v) {
+      lastFocus = document.activeElement;
       theme();
       pages = 1;
       list.scrollTop = 0;
-      render();
+      const r = currentRoute();
+      if (r === 'bookmarks' && activeTab === 'rewind') setTab('bookmarks');
+      else if (r === 'following' && activeTab === 'rewind') setTab('following');
+      else {
+        renderChips();
+        renderTagbar();
+        renderToolbar();
+        render();
+      }
+      setTimeout(() => {
+        if (open) search.focus();
+      }, 0);
+    } else {
+      const el = lastFocus;
+      lastFocus = null;
+      if (el && el !== host && el.isConnected && typeof el.focus === 'function') el.focus();
+      else fab.focus();
     }
     panel.classList.toggle('open', v);
-    disarm();
+    disarmArmed();
+    disarmClear();
   }
+
+  // ------------------------------------------------------------------ events
 
   fab.addEventListener('click', () => setOpen(!open));
   $('.close').addEventListener('click', () => setOpen(false));
-  // A click anywhere on the page outside the drawer puts it away.
   addEventListener('pointerdown', (e) => {
     if (open && !e.composedPath().includes(host)) setOpen(false);
   }, true);
+
+  root.querySelector('.tabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('.tab');
+    if (!btn || btn.dataset.tab === activeTab) return;
+    setTab(btn.dataset.tab);
+  });
+
+  root.querySelector('.tabs').addEventListener('keydown', (e) => {
+    const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+    if (!keys.includes(e.key)) return;
+    const tabs = [...root.querySelectorAll('.tab')];
+    const i = tabs.indexOf(e.target.closest('.tab'));
+    if (i < 0) return;
+    e.preventDefault();
+    const next =
+      e.key === 'Home'
+        ? 0
+        : e.key === 'End'
+          ? tabs.length - 1
+          : (i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    tabs[next].focus();
+    tabs[next].click();
+  });
+
   search.addEventListener('input', () => {
     pages = 1;
     list.scrollTop = 0;
+    clearSelection();
     render();
   });
+
   chips.addEventListener('click', (e) => {
     const c = e.target.closest('.chip');
     if (!c || c.dataset.f === filter) return;
+    clearSelection();
     setFilter(c.dataset.f, true);
     pages = 1;
     list.scrollTop = 0;
     render();
   });
+
+  tagbar.addEventListener('click', (e) => {
+    const c = e.target.closest('.tag-chip');
+    if (!c) return;
+    clearSelection();
+    activeTag = activeTag === c.dataset.tag ? '' : c.dataset.tag;
+    pages = 1;
+    list.scrollTop = 0;
+    renderTagbar();
+    render();
+  });
+
+  toolbar.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const act = btn.dataset.act;
+    if (act === 'sync') {
+      runAutoSync(activeTab === 'following' ? 'Following' : 'Bookmarks');
+    } else if (act === 'stop-sync') {
+      syncAborted = true;
+      syncAbort?.abort();
+    } else if (act === 'toggle-select') {
+      selectMode = !selectMode;
+      selectedIds.clear();
+      armedBatch = false;
+      renderToolbar();
+      render();
+    } else if (act === 'select-all') {
+      for (const it of shown.slice(0, pages * PAGE)) {
+        selectedIds.add(activeTab === 'following' ? storeMod.keyOfHandle(it.handle) : it.id);
+      }
+      renderToolbar();
+      render();
+    } else if (act === 'batch-exec') {
+      if (!armedBatch) {
+        disarmArmed();
+        armedBatch = true;
+        armedTimer = setTimeout(() => {
+          disarmArmed();
+          renderToolbar();
+        }, 4000);
+        renderToolbar();
+        return;
+      }
+      disarmArmed();
+      const tasks = [];
+      for (const id of selectedIds) {
+        if (activeTab === 'bookmarks') {
+          const it = store.bookmarks.get(id);
+          if (it) tasks.push({ id: it.id, kind: 'unbookmark', label: `@${it.handle}`, payload: { tweetId: it.id } });
+        } else {
+          const u = store.following.get(id);
+          if (u) tasks.push({ id, kind: 'unfollow', label: `@${u.handle}`, payload: { userId: u.userId, handle: u.handle } });
+        }
+      }
+      if (tasks.length) startQueue(tasks);
+      renderToolbar();
+    } else if (act === 'export-json') {
+      const ts = new Date().toISOString().slice(0, 10);
+      if (activeTab === 'bookmarks') {
+        ui.downloadFile(`rewindxm-bookmarks-${ts}.json`, shared.exportBookmarksJSON(shown), 'application/json');
+      } else {
+        ui.downloadFile(`rewindxm-following-${ts}.json`, shared.exportFollowingJSON(shown), 'application/json');
+      }
+    } else if (act === 'export-md') {
+      const ts = new Date().toISOString().slice(0, 10);
+      if (activeTab === 'bookmarks') {
+        ui.downloadFile(`rewindxm-bookmarks-${ts}.md`, shared.exportBookmarksMarkdown(shown), 'text/markdown');
+      } else {
+        ui.downloadFile(`rewindxm-following-${ts}.md`, shared.exportFollowingMarkdown(shown), 'text/markdown');
+      }
+    }
+  });
+
+  banner.querySelector('.sb-stop').addEventListener('click', (e) => {
+    const mode = e.currentTarget.dataset.stop;
+    if (mode === 'sync') {
+      syncAborted = true;
+      syncAbort?.abort();
+    } else if (mode === 'queue') {
+      stopQueue();
+    }
+  });
+
   ocrBtn.addEventListener('click', () => {
     if (!alive()) return;
-    // After a failed download the button asks to try again.
     if (ocrOn && ocrState?.phase === 'error') {
-      ocrState = { phase: 'download', progress: 0 };
+      ocrOn = false;
+      ocrState = null;
       showOcr();
-      chrome.storage.local.set({ ocrRetry: Date.now() }).catch(() => {});
+      chrome.storage.local.set({ ocrOn: false }).catch(() => {});
       return;
     }
     ocrOn = !ocrOn;
@@ -636,12 +1497,82 @@
     chrome.storage.local.set({ ocrOn }).catch(() => {});
     if (search.value.trim()) render();
   });
-  list.addEventListener('click', (e) => {
-    if (!e.target.closest('.reset')) return;
-    search.value = '';
-    setFilter('all', true);
-    render();
+
+  list.addEventListener('change', (e) => {
+    const cb = e.target.closest('.sel-box');
+    if (!cb) return;
+    const id = cb.dataset.sel;
+    if (cb.checked) selectedIds.add(id);
+    else selectedIds.delete(id);
+    disarmArmed();
+    renderToolbar();
   });
+
+  list.addEventListener('click', (e) => {
+    if (e.target.closest('.reset')) {
+      search.value = '';
+      activeTag = '';
+      clearSelection();
+      setFilter('all', true);
+      renderTagbar();
+      render();
+      return;
+    }
+    const editBtn = e.target.closest('[data-edit]');
+    if (editBtn) {
+      editingId = editingId === editBtn.dataset.edit ? '' : editBtn.dataset.edit;
+      render();
+      return;
+    }
+    const cancelEd = e.target.closest('[data-ed-cancel]');
+    if (cancelEd) {
+      editingId = '';
+      render();
+      return;
+    }
+    const saveEd = e.target.closest('[data-ed-save]');
+    if (saveEd) {
+      const id = saveEd.dataset.edSave;
+      const box = list.querySelector(`[data-editor-for="${cssAttr(id)}"]`);
+      if (box) {
+        const tags = box.querySelector('.ed-tags')?.value || '';
+        const note = box.querySelector('.ed-note')?.value || '';
+        if (activeTab === 'bookmarks') {
+          store.setBookmarkMeta(id, { tags, note });
+        } else {
+          store.setFollowingMeta(id, { tags, note });
+        }
+      }
+      editingId = '';
+      renderTagbar();
+      render();
+      return;
+    }
+    const singleBtn = e.target.closest('[data-single]');
+    if (singleBtn) {
+      const id = singleBtn.dataset.single;
+      if (armedSingleId !== id) {
+        disarmArmed();
+        armedSingleId = id;
+        armedTimer = setTimeout(() => {
+          armedSingleId = '';
+          if (open) render();
+        }, 3500);
+        render();
+        return;
+      }
+      disarmArmed();
+      if (activeTab === 'bookmarks') {
+        const it = store.bookmarks.get(id);
+        if (it) startQueue([{ id: it.id, kind: 'unbookmark', label: `@${it.handle}`, payload: { tweetId: it.id } }]);
+      } else {
+        const u = store.following.get(id);
+        if (u) startQueue([{ id, kind: 'unfollow', label: `@${u.handle}`, payload: { userId: u.userId, handle: u.handle } }]);
+      }
+      render();
+    }
+  });
+
   list.addEventListener('scroll', () => {
     if (shown.length > pages * PAGE && list.scrollTop + list.clientHeight > list.scrollHeight - 600) {
       pages++;
@@ -649,29 +1580,56 @@
     }
   }, { passive: true });
 
-  // Clearing takes two clicks instead of a confirm() dialog.
-  let armTimer = 0;
-  function disarm() {
-    clearTimeout(armTimer);
+  let clearArmTimer = 0;
+  function disarmClear() {
+    clearTimeout(clearArmTimer);
     clearBtn.classList.remove('armed');
   }
   clearBtn.addEventListener('click', () => {
     if (!clearBtn.classList.contains('armed')) {
       clearBtn.classList.add('armed');
-      armTimer = setTimeout(disarm, 3000);
+      clearArmTimer = setTimeout(disarmClear, 3000);
       return;
     }
-    disarm();
-    items.clear();
-    clearTimeout(saveTimer);
-    if (alive()) chrome.storage.local.set({ items: [] });
+    disarmClear();
+    stopQueue();
+    syncAborted = true;
+    syncAbort?.abort();
+    if (activeTab === 'bookmarks' || activeTab === 'following') {
+      cursors[activeTab] = '';
+      saveCursors();
+    }
+    selectedIds.clear();
+    selectMode = false;
+    disarmArmed();
+    store.clearCollection(activeTab);
+    updateTabBadges();
+    renderTagbar();
+    renderToolbar();
     render();
   });
 
-  // Keep X's own shortcuts (j/k, n, …) away from the search box.
   for (const type of ['keydown', 'keyup', 'keypress']) {
     root.addEventListener(type, (e) => {
       if (e.key === 'Escape' && type === 'keydown') setOpen(false);
+      if (type === 'keydown' && e.key === 'Tab' && open) {
+        const focusable = [
+          ...root.querySelectorAll(
+            'button:not([disabled]):not([tabindex="-1"]), input, textarea, a[href]'
+          ),
+        ].filter((el) => !el.hidden && el.getClientRects().length);
+        if (focusable.length) {
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (e.shiftKey && root.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && root.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
       e.stopPropagation();
     });
   }
@@ -679,23 +1637,25 @@
     if (open && e.key === 'Escape') setOpen(false);
   });
 
-  // X is a single-page app: follow route changes for the button, and keep it
-  // clear of X's floating buttons as they come and go.
   let lastPath = '';
   setInterval(() => {
-    if (isHome()) place();
+    if (isFabRoute()) place();
     if (location.pathname === lastPath) return;
     lastPath = location.pathname;
-    fab.hidden = !isHome();
-    if (isHome()) theme();
+    fab.hidden = !isFabRoute();
+    if (isFabRoute()) {
+      theme();
+      scan();
+    }
   }, 500);
-  addEventListener('resize', () => isHome() && place(), { passive: true });
+  addEventListener('resize', () => isFabRoute() && place(), { passive: true });
 
   // ------------------------------------------------------------------- start
 
   chrome.runtime.onMessage.addListener((m) => {
     if (m?.type === 'toggle') setOpen(!open);
   });
+
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.ocrOn) ocrOn = !!changes.ocrOn.newValue;
@@ -703,25 +1663,116 @@
     if (changes.ocr) ocr = changes.ocr.newValue || {};
     if (changes.ocrOn || changes.ocrState) showOcr();
     if ((changes.ocr || changes.ocrOn) && open && search.value.trim()) scheduleRender();
-    if (!changes.items) return;
-    const next = changes.items.newValue || [];
-    if (!next.length && items.size) items.clear(); // cleared in another tab
-    if (merge(next) || !next.length) open && scheduleRender();
+
+    const itemKey = repo.accountKey(ACCOUNT, 'items');
+    const bookmarkKey = repo.accountKey(ACCOUNT, 'bookmarks');
+    const followingKey = repo.accountKey(ACCOUNT, 'following');
+    const cursorStorageKey = repo.cursorKey(ACCOUNT);
+
+    if (changes[itemKey]) {
+      const next = Array.isArray(changes[itemKey].newValue) ? changes[itemKey].newValue : [];
+      const prev = applyingRemote;
+      applyingRemote = true;
+      try {
+        store.replaceHistorySnapshot(next);
+        replayOps('items');
+      } finally {
+        applyingRemote = prev;
+      }
+      updateTabBadges();
+      if (open && activeTab === 'rewind') scheduleRender();
+    }
+    if (changes[bookmarkKey]) {
+      const next = Array.isArray(changes[bookmarkKey].newValue) ? changes[bookmarkKey].newValue : [];
+      const prev = applyingRemote;
+      applyingRemote = true;
+      try {
+        store.replaceBookmarksSnapshot(next);
+        replayOps('bookmarks');
+      } finally {
+        applyingRemote = prev;
+      }
+      updateTabBadges();
+      if (open && activeTab === 'bookmarks') scheduleRender();
+    }
+    if (changes[followingKey]) {
+      const next = Array.isArray(changes[followingKey].newValue) ? changes[followingKey].newValue : [];
+      const prev = applyingRemote;
+      applyingRemote = true;
+      try {
+        store.replaceFollowingSnapshot(next);
+        replayOps('following');
+      } finally {
+        applyingRemote = prev;
+      }
+      updateTabBadges();
+      if (open && activeTab === 'following') scheduleRender();
+    }
+    if (changes[cursorStorageKey]) cursors = changes[cursorStorageKey].newValue || {};
   });
 
-  chrome.storage.local.get(['items', 'filter', 'ocr', 'ocrOn', 'ocrState']).then((s) => {
-    merge(s.items);
-    setFilter(s.filter || 'all');
-    ocr = s.ocr || {};
-    ocrOn = !!s.ocrOn;
-    ocrState = s.ocrState || null;
-    showOcr();
-    document.documentElement.append(host);
-    lastPath = location.pathname;
-    fab.hidden = !isHome();
-    theme();
-    place();
-    mo.observe(document.body, { childList: true, subtree: true });
-    scan();
-  });
+  const itemKey = repo.accountKey(ACCOUNT, 'items');
+  const bookmarkKey = repo.accountKey(ACCOUNT, 'bookmarks');
+  const followingKey = repo.accountKey(ACCOUNT, 'following');
+  const cursorStorageKey = repo.cursorKey(ACCOUNT);
+  chrome.storage.local.set({ activeAccount: ACCOUNT }).catch(() => {});
+
+  chrome.storage.local
+    .get([
+      itemKey,
+      bookmarkKey,
+      followingKey,
+      'items',
+      'bookmarks',
+      'following',
+      'filter',
+      'ocr',
+      'ocrOn',
+      'ocrState',
+      cursorStorageKey,
+    ])
+    .then((s) => {
+      const hasAccount =
+        Array.isArray(s[itemKey]) || Array.isArray(s[bookmarkKey]) || Array.isArray(s[followingKey]);
+      const items = Array.isArray(s[itemKey]) ? s[itemKey] : Array.isArray(s.items) ? s.items : [];
+      const bookmarks = Array.isArray(s[bookmarkKey])
+        ? s[bookmarkKey]
+        : Array.isArray(s.bookmarks)
+          ? s.bookmarks
+          : [];
+      const following = Array.isArray(s[followingKey])
+        ? s[followingKey]
+        : Array.isArray(s.following)
+          ? s.following
+          : [];
+      store.mergeHistory(items);
+      store.mergeBookmarks(bookmarks);
+      store.mergeFollowing(following);
+      filter = s.filter || 'all';
+      ocr = s.ocr || {};
+      ocrOn = !!s.ocrOn;
+      ocrState = s.ocrState || null;
+      cursors = s[cursorStorageKey] || {};
+      ready = true;
+
+      if (
+        !hasAccount &&
+        (Array.isArray(s.items) || Array.isArray(s.bookmarks) || Array.isArray(s.following))
+      ) {
+        chrome.runtime
+          .sendMessage({ type: 'repo', op: 'migrate', account: ACCOUNT })
+          .catch(() => {});
+      }
+
+      renderChips();
+      showOcr();
+      updateTabBadges();
+      document.documentElement.append(host);
+      lastPath = location.pathname;
+      fab.hidden = !isFabRoute();
+      theme();
+      place();
+      mo.observe(document.body, { childList: true, subtree: true });
+      scan();
+    });
 })();

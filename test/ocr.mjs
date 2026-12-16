@@ -22,6 +22,11 @@ const ctx = await chromium.launchPersistentContext('', {
 });
 const sw = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker'));
 const get = async (k) => (await sw.evaluate((k) => chrome.storage.local.get(k), k))[k];
+const storedItems = async () => {
+  const { activeAccount } = await sw.evaluate(() => chrome.storage.local.get('activeAccount'));
+  const key = `rw:${activeAccount || 'anon'}:items`;
+  return (await sw.evaluate((k) => chrome.storage.local.get(k), key))[key] || [];
+};
 
 // Pictures with words in them, and one without.
 const painter = await ctx.newPage();
@@ -45,7 +50,7 @@ const paint = (lines, bg) => painter.evaluate(([lines, bg]) => {
 }, [lines, bg]);
 const pics = {
   en: await paint(['Hello Rewind', 'Meeting at 3pm'], '#fff'),
-  zh: await paint(['图片里的文字', '明天见', '11月9日 3点'], '#f5f0e0'),
+  zh: await paint(['图片里的文字', '明天见面', '11月9日 3点'], '#f5f0e0'),
   none: await paint([], '#9bd'),
 };
 await painter.close();
@@ -70,7 +75,7 @@ page.on('pageerror', (e) => errors.push(e.message));
 await page.goto('https://x.com/home');
 await page.waitForFunction(() => document.getElementById('x-rewind'));
 await page.waitForTimeout(2500);
-assert.equal((await get('items')).length, 3);
+assert.equal((await storedItems()).length, 3);
 
 const names = () => page.locator('#x-rewind .card .name').allTextContents();
 const find = async (q) => {
@@ -103,7 +108,7 @@ assert.ok(new Set(progress).size > 2, 'progress moves in steps, not all at once'
 assert.equal(await ocrBtn.evaluate((b) => b.classList.contains('loading')), false);
 
 const ocr = await get('ocr');
-const items = await get('items');
+const items = await storedItems();
 const textOf = (h) => ocr[items.find((i) => i.handle === h).media[0]];
 console.log('    read:', JSON.stringify({ ann: textOf('ann'), ben: textOf('ben'), cy: textOf('cy') }));
 assert.match(textOf('ann'), /Hello Rewind/i);

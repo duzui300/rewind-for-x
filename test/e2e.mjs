@@ -55,7 +55,11 @@ await ctx.route(/^https:\/\/x\.com\//, (r) =>
   r.fulfill({ contentType: 'text/html', body: PAGE.replace('BG', theme.BG).replace('FG', theme.FG) })
 );
 const sw = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker'));
-const stored = async () => (await sw.evaluate(() => chrome.storage.local.get('items'))).items || [];
+const stored = async () => {
+  const { activeAccount } = await sw.evaluate(() => chrome.storage.local.get('activeAccount'));
+  const key = `rw:${activeAccount || 'anon'}:items`;
+  return (await sw.evaluate((k) => chrome.storage.local.get(k), key))[key] || [];
+};
 const ids = async () => (await stored()).map((i) => i.id).sort();
 
 const page = await ctx.newPage();

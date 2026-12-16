@@ -129,13 +129,13 @@ async function read({ src, langs }) {
     if (!res.ok) return { text: '' };
     image = await res.blob();
   } catch {
-    return { text: '' }; // gone or offline: nothing to read
+    return { error: 'image fetch failed' };
   }
   try {
     const { data } = await w.recognize(image, {}, { text: false, blocks: true });
     return { text: textOf(data) };
   } catch {
-    return { text: '' }; // not an image Tesseract can open
+    return { error: 'image read failed' };
   }
 }
 
