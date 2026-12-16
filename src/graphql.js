@@ -24,12 +24,13 @@
         : typeof legacy.followed_by === 'boolean'
           ? legacy.followed_by
           : null;
+    const profileBio = u.profile_bio?.description;
     return {
       userId: String(u.rest_id || legacy.id_str || ''),
       handle,
       name,
       avatar,
-      bio: legacy.description || '',
+      bio: legacy.description || (typeof profileBio === 'string' ? profileBio : ''),
       followsYou,
       followersCount: typeof legacy.followers_count === 'number' ? legacy.followers_count : null,
       followingCount: typeof legacy.friends_count === 'number' ? legacy.friends_count : null,

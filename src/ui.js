@@ -12,6 +12,7 @@
     REPOST_PATH: 'M4.5 3.88 8.93 8.02 7.57 9.48 5.5 7.55V16c0 1.1.9 2 2 2H13v2H7.5c-2.21 0-4-1.79-4-4V7.55L1.43 9.48.07 8.02 4.5 3.88ZM16.5 6H11V4h5.5c2.21 0 4 1.79 4 4v8.45l2.07-1.93 1.36 1.46-4.43 4.14-4.43-4.14 1.36-1.46 2.07 1.93V8c0-1.1-.9-2-2-2Z',
     PLAY: svg('M8 5.14v13.72L19 12 8 5.14Z'),
     OCR: svg('M3.5 3.5h5v2h-3v3h-2v-5Zm12 0h5v5h-2v-3h-3v-2Zm-12 12h2v3h3v2h-5v-5Zm15 0h2v5h-5v-2h3v-3ZM8 8h8v2h-3v6h-2v-6H8V8Z', 'glyph'),
+    AI: svg('M12 2.5l1.9 5.2 5.2 1.9-5.2 1.9L12 16.7l-1.9-5.2-5.2-1.9 5.2-1.9L12 2.5Zm6.5 11.5l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9.9-2.3Z'),
     BOOKMARK: svg('M4 4.5C4 3.12 5.12 2 6.5 2h11C18.88 2 20 3.12 20 4.5v18.44l-8-5.71-8 5.71V4.5Z'),
     USERS: svg('M7.5 11.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm9 0a3 3 0 1 1 0-6 3 3 0 0 1 0 6ZM1 19.5c0-3 2.9-5 6.5-5s6.5 2 6.5 5v1H1v-1Zm14 1v-1c0-1.5-.5-2.8-1.4-3.8.8-.2 1.7-.4 2.6-.4 3.2 0 5.8 1.8 5.8 4.4v.8H15Z'),
   };
@@ -133,11 +134,24 @@
     .ring .bar { stroke-dasharray: 100; transition: stroke-dashoffset .2s linear; }
     .ocr.loading .ring { opacity: 1; }
 
-    .chips, .tagbar, .toolbar {
+    .chips {
+      display: flex; flex-wrap: wrap; gap: 6px; margin: 10px -16px 0; padding: 0 16px;
+    }
+    .tagbar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+      margin: 10px -16px 0; padding: 8px 16px 2px; border-top: 1px solid var(--line);
+      max-height: 150px; overflow-y: auto; scrollbar-width: thin;
+    }
+    .tagbar::-webkit-scrollbar { width: 6px; }
+    .tagbar::-webkit-scrollbar-thumb { background: var(--edge); border-radius: 3px; }
+    .toolbar {
       display: flex; gap: 6px; margin: 10px -16px 0; padding: 0 16px; overflow-x: auto; scrollbar-width: none;
     }
-    .chips::-webkit-scrollbar, .tagbar::-webkit-scrollbar, .toolbar::-webkit-scrollbar { display: none; }
+    .toolbar::-webkit-scrollbar { display: none; }
     .tagbar[hidden], .toolbar[hidden] { display: none; }
+    .group-label {
+      flex: none; margin-right: 2px; color: var(--muted); font-size: 12px; font-weight: 800;
+    }
     .chip, .tag-chip {
       flex: none; height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--edge);
       font-size: 13px; line-height: 28px; font-weight: 700; color: var(--fg);
@@ -221,11 +235,14 @@
       background: var(--field); color: var(--muted); font-weight: 600;
     }
     .pill.tag { color: var(--accent); background: rgba(29,155,240,.12); }
+    .pill.ai { color: #7c5cff; background: rgba(124,92,255,.14); }
     .pill.mutual { color: var(--ok); background: rgba(0,186,124,.12); }
     .note-box {
       margin-top: 6px; padding: 6px 10px; border-radius: 10px; background: var(--field);
       font-size: 13px; color: var(--fg); white-space: pre-wrap;
     }
+    .ai-note { border: 1px dashed rgba(124,92,255,.45); background: rgba(124,92,255,.07); overflow-wrap: anywhere; }
+    .tag-chip.ai { border-style: dashed; }
     .card-actions {
       display: flex; align-items: center; gap: 8px; padding: 4px 16px 10px 68px;
     }

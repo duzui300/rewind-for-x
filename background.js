@@ -1,10 +1,13 @@
 // Toolbar icon (or Alt+Shift+R): toggle the drawer on an x.com tab; anywhere
 // else, or on an x.com tab opened before the extension was installed, open
 // the home timeline.
-if (typeof importScripts === 'function') importScripts('src/repo.js');
+if (typeof importScripts === 'function') importScripts('src/repo.js', 'src/ai.js');
 const repo =
   (typeof globalThis !== 'undefined' && globalThis.RewindXM?.repo) ||
   (typeof require === 'function' ? require('./src/repo.js') : null);
+const ai =
+  (typeof globalThis !== 'undefined' && globalThis.RewindXM?.ai) ||
+  (typeof require === 'function' ? require('./src/ai.js') : null);
 
 if (typeof chrome !== 'undefined' && chrome.action) {
   chrome.action.onClicked.addListener(async (tab) => {
@@ -237,11 +240,162 @@ function schedulePump(delay) {
   pumpTimer = setTimeout(pump, delay);
 }
 
+// ---------------------------------------------------------------- AI tagging
+//
+// Runs only after an explicit click. The key stays in storage.local, is sent
+// only to the user's endpoint in the Authorization header, and is never
+// returned to content scripts or logged.
+
+const AI_TIMEOUT_MS = 60000;
+const AI_MAX_ITEMS = 200;
+const aiRuns = new Map();
+
+function aiFailure(e) {
+  return {
+    ok: false,
+    code: e?.code || 'error',
+    error: String(e?.message || e || 'AI request failed').slice(0, 300),
+  };
+}
+
+async function aiHasPermission(base) {
+  if (!ai) return false;
+  const origin = ai.originPattern(base);
+  if (!origin || !chrome.permissions?.contains) return false;
+  try {
+    return await chrome.permissions.contains({ origins: [origin] });
+  } catch {
+    return false;
+  }
+}
+
+async function readAISettings() {
+  const s = await chrome.storage.local.get(['aiApiBase', 'aiApiModel', 'aiApiKey']);
+  return {
+    base: ai.normalizeApiBase(s.aiApiBase),
+    model: String(s.aiApiModel || '').trim() || ai.DEFAULT_API_MODEL,
+    key: String(s.aiApiKey || ''),
+  };
+}
+
+async function handleAIMessage(m) {
+  if (!ai) return { ok: false, code: 'unavailable', error: 'AI module unavailable' };
+
+  if (m.op === 'options') {
+    await chrome.runtime.openOptionsPage();
+    return { ok: true };
+  }
+
+  if (m.op === 'status') {
+    const settings = await readAISettings();
+    const origin = ai.originPattern(settings.base);
+    return {
+      ok: true,
+      configured: Boolean(settings.key && origin),
+      hasKey: Boolean(settings.key),
+      permission: await aiHasPermission(settings.base),
+    };
+  }
+
+  if (m.op === 'test') {
+    let settings;
+    try {
+      settings = ai.validateSettings({ base: m.base, model: m.model, key: m.key });
+    } catch (e) {
+      return aiFailure(e);
+    }
+    if (!(await aiHasPermission(settings.base))) {
+      return { ok: false, code: 'no_permission', error: 'Host permission for the AI endpoint is missing.' };
+    }
+    try {
+      await ai.testConnection({
+        base: settings.base,
+        model: settings.model,
+        key: settings.key,
+      });
+      return { ok: true };
+    } catch (e) {
+      return aiFailure(e);
+    }
+  }
+
+  if (m.op === 'tag') {
+    const runId = String(
+      m.runId || `ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    );
+    if (m.kind !== 'following' && m.kind !== 'bookmarks') {
+      return { ok: false, code: 'invalid_kind', error: 'Unknown AI tag kind.', runId };
+    }
+    const items = Array.isArray(m.items) ? m.items.slice(0, AI_MAX_ITEMS) : [];
+    if (!items.length) {
+      return { ok: false, code: 'empty_items', error: 'No items to tag.', runId };
+    }
+    let settings;
+    try {
+      settings = ai.validateSettings(await readAISettings());
+    } catch (e) {
+      return { ...aiFailure(e), runId };
+    }
+    if (!(await aiHasPermission(settings.base))) {
+      return {
+        ok: false,
+        code: 'no_permission',
+        error: 'Host permission for the AI endpoint is missing.',
+        runId,
+      };
+    }
+
+    const controller = new AbortController();
+    aiRuns.set(runId, controller);
+    const timer = setTimeout(() => {
+      try {
+        controller.abort('timeout');
+      } catch {}
+    }, AI_TIMEOUT_MS);
+    try {
+      const results = await ai.requestTags({
+        base: settings.base,
+        model: settings.model,
+        key: settings.key,
+        kind: m.kind,
+        items,
+        lang: m.lang,
+        signal: controller.signal,
+      });
+      return { ok: true, runId, results };
+    } catch (e) {
+      return { ...aiFailure(e), runId };
+    } finally {
+      clearTimeout(timer);
+      aiRuns.delete(runId);
+    }
+  }
+
+  if (m.op === 'cancel') {
+    const controller = aiRuns.get(String(m.runId || ''));
+    if (controller) {
+      try {
+        controller.abort('cancel');
+      } catch {}
+    }
+    return { ok: true };
+  }
+
+  return { ok: false, code: 'bad_op', error: 'Unknown AI operation.' };
+}
+
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.storage) {
   chrome.runtime.onMessage.addListener((m, _sender, reply) => {
     if (m?.type === 'ocr-progress') {
       setState({ phase: 'download', progress: m.progress });
       return;
+    }
+    if (m?.type === 'ai') {
+      handleAIMessage(m).then(
+        (res) => reply(res),
+        (e) => reply(aiFailure(e))
+      );
+      return true;
     }
     if (m?.type !== 'repo' || !repo) return;
     applyRepoMessage(m).then(

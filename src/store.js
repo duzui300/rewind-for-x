@@ -12,6 +12,39 @@
     return String(handle || '').trim().replace(/^@/, '').toLowerCase();
   }
 
+  const MAX_AI_TAGS = 4;
+  const MAX_AI_TAG_LEN = 24;
+  const MAX_AI_SUMMARY = 180;
+
+  // Snapshots and other tabs are a storage boundary, so normalize AI data here too.
+  function normalizeAI(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const tags = [];
+    const seen = new Set();
+    for (const value of shared.parseTags(raw.tags)) {
+      const tag = value
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .slice(0, MAX_AI_TAG_LEN)
+        .trim();
+      if (!tag) continue;
+      const key = tag.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      tags.push(tag);
+      if (tags.length >= MAX_AI_TAGS) break;
+    }
+    const summary = String(raw.summary == null ? '' : raw.summary)
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, MAX_AI_SUMMARY)
+      .trim();
+    if (!tags.length && !summary) return null;
+    const at = Number(raw.at);
+    return { tags, summary, at: Number.isFinite(at) && at > 0 ? at : Date.now() };
+  }
+
   function createStore({ onChange = () => {} } = {}) {
     const history = new Map();
     const bookmarks = new Map();
@@ -124,6 +157,8 @@
           note: prev.note || '',
           bookmarkedAt: prev.bookmarkedAt || data.bookmarkedAt || now,
         };
+        const incomingAI = normalizeAI(data.ai);
+        if (incomingAI) next.ai = incomingAI;
         if (JSON.stringify(next) === JSON.stringify(prev)) return false;
         bookmarks.set(data.id, next);
         emit('bookmarks', 'upsert', { item: { ...next } });
@@ -144,6 +179,8 @@
         tags: shared.parseTags(data.tags),
         note: String(data.note || ''),
       };
+      const ai = normalizeAI(data.ai);
+      if (ai) item.ai = ai;
       bookmarks.set(data.id, item);
       emit('bookmarks', 'upsert', { item: { ...item } });
       return true;
@@ -162,6 +199,9 @@
             note: String(it.note || ''),
             bookmarkedAt: it.bookmarkedAt || Date.now(),
           };
+          const ai = normalizeAI(it.ai);
+          if (ai) item.ai = ai;
+          else delete item.ai;
           bookmarks.set(it.id, item);
           emit('bookmarks', 'upsert', { item: { ...item } });
           changed = true;
@@ -174,6 +214,10 @@
             tags: mergedTags,
             note: prev.note || it.note || '',
           };
+          if (!prev.ai) {
+            const ai = normalizeAI(it.ai);
+            if (ai) next.ai = ai;
+          }
           if (JSON.stringify(next) !== JSON.stringify(prev)) {
             bookmarks.set(it.id, next);
             emit('bookmarks', 'upsert', { item: { ...next } });
@@ -200,6 +244,19 @@
         tags: tags !== undefined ? shared.parseTags(tags) : prev.tags || [],
         note: note !== undefined ? String(note).trim() : prev.note || '',
       };
+      if (JSON.stringify(next) === JSON.stringify(prev)) return false;
+      bookmarks.set(prev.id, next);
+      emit('bookmarks', 'upsert', { item: { ...next } });
+      return true;
+    }
+
+    function setBookmarkAI(id, ai) {
+      const key = String(id || '');
+      const prev = bookmarks.get(key);
+      if (!prev) return false;
+      const normalized = normalizeAI(ai);
+      if (!normalized) return false;
+      const next = { ...prev, ai: normalized };
       if (JSON.stringify(next) === JSON.stringify(prev)) return false;
       bookmarks.set(prev.id, next);
       emit('bookmarks', 'upsert', { item: { ...next } });
@@ -261,6 +318,11 @@
         lastSeenInHomeAt: homeLastSeen,
         homeSightings,
       };
+      if (prev?.ai) next.ai = prev.ai;
+      if (!next.ai) {
+        const incomingAI = normalizeAI(user.ai);
+        if (incomingAI) next.ai = incomingAI;
+      }
       if (prev && JSON.stringify(next) === JSON.stringify(prev)) return false;
       following.set(k, next);
       emit('following', 'upsert', { item: { ...next } });
@@ -308,6 +370,19 @@
       return true;
     }
 
+    function setFollowingAI(handle, ai) {
+      const k = keyOfHandle(handle);
+      const prev = following.get(k);
+      if (!prev) return false;
+      const normalized = normalizeAI(ai);
+      if (!normalized) return false;
+      const next = { ...prev, ai: normalized };
+      if (JSON.stringify(next) === JSON.stringify(prev)) return false;
+      following.set(k, next);
+      emit('following', 'upsert', { item: { ...next } });
+      return true;
+    }
+
     function sortedFollowing() {
       return [...following.values()].sort((a, b) => {
         const diff = (b.syncedAt || 0) - (a.syncedAt || 0);
@@ -319,11 +394,18 @@
       const map = collection === 'following' ? following : bookmarks;
       const counts = new Map();
       for (const it of map.values()) {
-        for (const tag of it.tags || []) counts.set(tag, (counts.get(tag) || 0) + 1);
+        const userTags = new Set(it.tags || []);
+        const all = new Set([...userTags, ...(it.ai?.tags || [])]);
+        for (const tag of all) {
+          const entry = counts.get(tag) || { count: 0, user: false };
+          entry.count++;
+          if (userTags.has(tag)) entry.user = true;
+          counts.set(tag, entry);
+        }
       }
       return [...counts.entries()]
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .map(([tag, count]) => ({ tag, count }));
+        .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+        .map(([tag, entry]) => ({ tag, count: entry.count, ai: !entry.user }));
     }
 
     function filterBookmarks({ query = '', filter = 'all', tag = '', ocr = {}, ocrOn = false } = {}) {
@@ -333,7 +415,11 @@
       else if (filter === 'quotes') list = list.filter((i) => !!i.quote);
       else if (filter === 'tagged') list = list.filter((i) => (i.tags?.length || 0) > 0);
       else if (filter === 'noted') list = list.filter((i) => !!i.note);
-      if (tag) list = list.filter((i) => (i.tags || []).includes(tag));
+      if (tag) {
+        list = list.filter(
+          (i) => (i.tags || []).includes(tag) || (i.ai?.tags || []).includes(tag)
+        );
+      }
       const q = shared.norm(query.trim());
       if (q) {
         list = list.filter((i) => {
@@ -341,6 +427,8 @@
           return shared
             .norm(
               `${i.name}\n${i.handle}\n${i.text}\n${i.note || ''}\n${(i.tags || []).join(' ')}\n${
+                (i.ai?.tags || []).join(' ')
+              }\n${i.ai?.summary || ''}\n${
                 i.quote ? `${i.quote.name}\n${i.quote.text}` : ''
               }${ocrText}`
             )
@@ -360,12 +448,20 @@
         );
       } else if (filter === 'tagged') list = list.filter((u) => (u.tags?.length || 0) > 0);
       else if (filter === 'noted') list = list.filter((u) => !!u.note);
-      if (tag) list = list.filter((u) => (u.tags || []).includes(tag));
+      if (tag) {
+        list = list.filter(
+          (u) => (u.tags || []).includes(tag) || (u.ai?.tags || []).includes(tag)
+        );
+      }
       const q = shared.norm(query.trim());
       if (q) {
         list = list.filter((u) =>
           shared
-            .norm(`${u.name}\n${u.handle}\n${u.bio}\n${u.note || ''}\n${(u.tags || []).join(' ')}`)
+            .norm(
+              `${u.name}\n${u.handle}\n${u.bio}\n${u.note || ''}\n${(u.tags || []).join(' ')}\n${
+                (u.ai?.tags || []).join(' ')
+              }\n${u.ai?.summary || ''}`
+            )
             .includes(q)
         );
       }
@@ -376,13 +472,17 @@
       bookmarks.clear();
       for (const it of list || []) {
         if (!it?.id) continue;
-        bookmarks.set(it.id, {
+        const item = {
           ...it,
           media: Array.isArray(it.media) ? [...it.media] : [],
           tags: shared.parseTags(it.tags),
           note: String(it.note || ''),
           bookmarkedAt: it.bookmarkedAt || Date.now(),
-        });
+        };
+        const ai = normalizeAI(it.ai);
+        if (ai) item.ai = ai;
+        else delete item.ai;
+        bookmarks.set(it.id, item);
       }
       return true;
     }
@@ -392,13 +492,17 @@
       for (const u of list || []) {
         const k = keyOfHandle(u?.handle);
         if (!k) continue;
-        following.set(k, {
+        const item = {
           ...u,
           handle: u.handle.replace(/^@/, ''),
           tags: shared.parseTags(u.tags),
           note: String(u.note || ''),
           syncedAt: u.syncedAt || Date.now(),
-        });
+        };
+        const ai = normalizeAI(u.ai);
+        if (ai) item.ai = ai;
+        else delete item.ai;
+        following.set(k, item);
       }
       return true;
     }
@@ -423,12 +527,14 @@
       replaceBookmarksSnapshot,
       removeBookmark,
       setBookmarkMeta,
+      setBookmarkAI,
       sortedBookmarks,
       upsertFollowing,
       mergeFollowing,
       replaceFollowingSnapshot,
       removeFollowing,
       setFollowingMeta,
+      setFollowingAI,
       sortedFollowing,
       touchSeenInHome,
       allTags,

@@ -1,0 +1,53 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>RewindXM</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main class="card">
+    <header class="head">
+      <h1 id="title"></h1>
+      <p id="intro" class="muted"></p>
+    </header>
+
+    <form id="ai-form" autocomplete="off">
+      <label class="field" for="base">
+        <span id="base-label" class="label"></span>
+        <input id="base" name="base" type="url" inputmode="url" spellcheck="false" autocomplete="off">
+      </label>
+
+      <label class="field" for="model">
+        <span id="model-label" class="label"></span>
+        <input id="model" name="model" type="text" spellcheck="false" autocomplete="off">
+      </label>
+
+      <label class="field" for="key">
+        <span id="key-label" class="label"></span>
+        <input id="key" name="key" type="password" spellcheck="false" autocomplete="off">
+        <span id="key-hint" class="hint"></span>
+      </label>
+
+      <div class="actions">
+        <button id="save" class="btn primary" type="button"></button>
+        <button id="test" class="btn" type="button"></button>
+      </div>
+    </form>
+
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+    <p id="perm" class="perm"></p>
+    <p id="perm-hint" class="hint"></p>
+
+    <section class="privacy" aria-labelledby="privacy-title">
+      <h2 id="privacy-title" class="privacy-title"></h2>
+      <p id="privacy"></p>
+      <p><a id="privacy-link" href="https://rewindforx.com/privacy/" target="_blank" rel="noopener"></a></p>
+    </section>
+  </main>
+  <script src="src/ai.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

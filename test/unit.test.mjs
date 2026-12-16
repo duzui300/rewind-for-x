@@ -20,6 +20,21 @@ test('manifest.json and locale files are valid JSON with required permissions an
   assert.ok(manifest.permissions.includes('storage'));
   assert.ok(manifest.permissions.includes('unlimitedStorage'));
   assert.ok(manifest.permissions.includes('offscreen'));
+  assert.equal(manifest.host_permissions, undefined, 'AI endpoint access must stay optional');
+  assert.deepEqual(manifest.optional_host_permissions, [
+    'https://*/*',
+    'http://localhost/*',
+    'http://127.0.0.1/*',
+  ]);
+  assert.equal(manifest.options_ui?.page, 'options.html');
+  assert.equal(manifest.options_ui?.open_in_tab, true);
+  for (const rel of ['options.html', 'options.css', 'options.js', 'src/ai.js']) {
+    assert.ok(fs.existsSync(path.join(rootDir, rel)), `missing ${rel}`);
+  }
+  assert.ok(
+    fs.readFileSync(path.join(rootDir, 'background.js'), 'utf8').includes("src/ai.js"),
+    'background must load the AI module'
+  );
 
   const mainScript = manifest.content_scripts.find((c) => c.world === 'MAIN');
   assert.ok(mainScript, 'MAIN world content script must be registered');
@@ -184,6 +199,15 @@ test('graphql.parseFollowingResponse extracts users, mutual status, and cursor s
   assert.deepEqual(graphql.parseFollowingResponse(null), { users: [], cursor: null, owner: null });
 });
 
+test('graphql.extractUserFields reads profile_bio when legacy.description is absent', () => {
+  const user = graphql.extractUserFields({
+    rest_id: '9',
+    core: { screen_name: 'bioonly', name: 'Bio Only' },
+    profile_bio: { description: 'bio from profile_bio' },
+  });
+  assert.equal(user.bio, 'bio from profile_bio');
+});
+
 test('store isolates bookmarks and following from 3000-item history FIFO eviction and preserves tags/notes on re-sync', () => {
   const s = storeMod.createStore();
   s.upsertBookmark({ id: 'b1', handle: 'alice', name: 'Alice', text: 'short', media: ['https://img/1.jpg'] }, 1000);
@@ -336,6 +360,131 @@ test('regression: replaceBookmarksSnapshot and replaceFollowingSnapshot prevent 
   assert.equal(s.following.has('bob'), false, 'unfollowed user must not resurrect');
   assert.deepEqual(s.following.get('alice').tags, ['new']);
   assert.equal(s.following.get('alice').note, 'v2');
+});
+
+test('store keeps AI metadata separate from user tags and notes, and filters/searches it', () => {
+  const events = [];
+  const s = storeMod.createStore({ onChange: (e) => events.push(e) });
+  const now = 1_800_000_000_000;
+  const ai1 = { tags: ['AI', 'ml'], summary: 'machine learning notes', at: 111 };
+
+  s.upsertBookmark({ id: 'b1', handle: 'alice', name: 'Alice', text: 'short', tags: ['manual'], note: 'mine' }, now);
+  assert.equal(s.setBookmarkAI('missing', ai1), false);
+  assert.equal(s.setBookmarkAI('b1', ai1), true);
+  assert.equal(s.setBookmarkAI('b1', ai1), false, 'identical AI metadata is not re-emitted');
+  assert.deepEqual(s.bookmarks.get('b1').tags, ['manual']);
+  assert.equal(s.bookmarks.get('b1').note, 'mine');
+  assert.ok(events.some((e) => e.collection === 'bookmarks' && e.op === 'upsert' && e.item.ai));
+
+  // Passive X re-sync preserves the machine-owned object and user metadata.
+  s.upsertBookmark(
+    { id: 'b1', handle: 'alice', name: 'Alice', text: 'much longer', tags: ['other'], note: 'other' },
+    now + 1
+  );
+  assert.deepEqual(s.bookmarks.get('b1').ai, ai1);
+  assert.deepEqual(s.bookmarks.get('b1').tags, ['manual']);
+  assert.equal(s.bookmarks.get('b1').note, 'mine');
+
+  // A new run replaces the object, with defensive normalization.
+  assert.equal(
+    s.setBookmarkAI('b1', { tags: ['#fresh', 'fresh', 'x'.repeat(40)], summary: '<b>new</b>\nsummary', at: now + 5 }),
+    true
+  );
+  const replaced = s.bookmarks.get('b1').ai;
+  assert.deepEqual(replaced.tags, ['fresh', 'x'.repeat(24)]);
+  assert.equal(replaced.summary, 'new summary');
+  assert.equal(replaced.at, now + 5);
+
+  // Restore the original metadata for the aggregation assertions below.
+  assert.equal(s.setBookmarkAI('b1', ai1), true);
+
+  s.upsertFollowing({ userId: '1', handle: 'Bob', name: 'Bob', bio: 'builder', tags: ['friend'] }, now);
+  assert.equal(s.setFollowingAI('@bob', { tags: ['dev'], summary: 'builds things', at: 222 }), true);
+  assert.equal(s.setFollowingAI('nobody', { tags: ['x'], summary: 'y', at: 1 }), false);
+  s.upsertFollowing({ userId: '1', handle: 'Bob', name: 'Bob', bio: 'builder v2', tags: ['friend'] }, now + 2);
+  assert.deepEqual(s.following.get('bob').ai, { tags: ['dev'], summary: 'builds things', at: 222 });
+  assert.deepEqual(s.following.get('bob').tags, ['friend']);
+
+  // AI-only tags are counted per unique item, never per occurrence.
+  s.upsertBookmark({ id: 'b2', handle: 'carol', name: 'Carol', text: 'second', tags: ['shared'] }, now);
+  s.setBookmarkAI('b2', { tags: ['AI', 'shared', 'solo'], summary: 'second summary', at: 333 });
+  s.upsertBookmark({ id: 'b3', handle: 'dave', name: 'Dave', text: 'third' }, now);
+  s.setBookmarkAI('b3', { tags: ['onlyai'], summary: 'only ai', at: 444 });
+  const byTag = Object.fromEntries(s.allTags('bookmarks').map((x) => [x.tag, x]));
+  assert.deepEqual(byTag.AI, { tag: 'AI', count: 2, ai: true });
+  assert.deepEqual(byTag.ml, { tag: 'ml', count: 1, ai: true });
+  assert.deepEqual(byTag.manual, { tag: 'manual', count: 1, ai: false });
+  assert.deepEqual(byTag.shared, { tag: 'shared', count: 1, ai: false });
+  assert.deepEqual(byTag.onlyai, { tag: 'onlyai', count: 1, ai: true });
+
+  assert.deepEqual(s.filterBookmarks({ tag: 'AI' }).map((i) => i.id).sort(), ['b1', 'b2']);
+  assert.deepEqual(s.filterBookmarks({ tag: 'onlyai' }).map((i) => i.id), ['b3']);
+  assert.deepEqual(s.filterBookmarks({ query: 'machine learning' }).map((i) => i.id), ['b1']);
+  assert.deepEqual(s.filterBookmarks({ query: 'solo' }).map((i) => i.id), ['b2']);
+  assert.deepEqual(
+    s.filterBookmarks({ filter: 'tagged' }).map((i) => i.id).sort(),
+    ['b1', 'b2'],
+    'AI-only tags must not change the user-facing Tagged filter'
+  );
+
+  assert.deepEqual(s.filterFollowing({ tag: 'dev' }).map((u) => u.handle), ['Bob']);
+  assert.deepEqual(s.filterFollowing({ query: 'builds things' }).map((u) => u.handle), ['Bob']);
+  const followingTags = Object.fromEntries(s.allTags('following').map((x) => [x.tag, x]));
+  assert.deepEqual(followingTags.dev, { tag: 'dev', count: 1, ai: true });
+  assert.deepEqual(followingTags.friend, { tag: 'friend', count: 1, ai: false });
+
+  // Snapshots and merges carry the AI object across tabs and reloads.
+  const snap = storeMod.createStore();
+  snap.replaceBookmarksSnapshot([{ ...s.bookmarks.get('b3') }]);
+  assert.deepEqual(snap.bookmarks.get('b3').ai, { tags: ['onlyai'], summary: 'only ai', at: 444 });
+  const merged = storeMod.createStore();
+  merged.mergeBookmarks([{ ...s.bookmarks.get('b3') }]);
+  assert.deepEqual(merged.bookmarks.get('b3').ai, { tags: ['onlyai'], summary: 'only ai', at: 444 });
+  const snapFollowing = storeMod.createStore();
+  snapFollowing.replaceFollowingSnapshot([{ handle: 'Bob', ...s.following.get('bob') }]);
+  assert.deepEqual(snapFollowing.following.get('bob').ai.tags, ['dev']);
+  const mergedFollowing = storeMod.createStore();
+  mergedFollowing.mergeFollowing([{ handle: 'Bob', ...s.following.get('bob') }]);
+  assert.deepEqual(mergedFollowing.following.get('bob').ai.tags, ['dev']);
+
+  // A snapshot without AI clears it rather than resurrecting stale suggestions.
+  snap.replaceBookmarksSnapshot([{ id: 'b3', handle: 'dave', name: 'Dave', text: 'third' }]);
+  assert.equal(snap.bookmarks.get('b3').ai, undefined);
+});
+
+test('Markdown exports include escaped AI tags and summaries; JSON serializes ai', () => {
+  const item = {
+    id: '1',
+    url: 'https://x.com/a/status/1',
+    handle: 'a',
+    name: 'A',
+    text: 'hi',
+    tags: ['AI'],
+    note: 'n',
+    ai: { tags: ['a<b>', 'x|y*'], summary: '*bold* <script>alert(1)</script> | pipe', at: 5 },
+  };
+  const json = JSON.parse(shared.exportBookmarksJSON([item]));
+  assert.deepEqual(json.items[0].ai.tags, ['a<b>', 'x|y*']);
+  const md = shared.exportBookmarksMarkdown([item]);
+  assert.ok(md.includes('- AI Tags: #a\\<b\\> #x|y\\*'));
+  assert.ok(md.includes('- AI Summary: \\*bold\\* \\<script\\>alert(1)\\</script\\> | pipe'));
+
+  const fMd = shared.exportFollowingMarkdown([
+    {
+      handle: 'alice',
+      name: 'Alice',
+      followsYou: true,
+      tags: ['ml', 'a<b'],
+      note: 'good',
+      bio: 'a | b',
+      ai: { tags: ['research', 'x|y*'], summary: 'thinks | deeply', at: 1 },
+    },
+  ]);
+  assert.ok(
+    fMd.includes(
+      '| Alice | [@alice](https://x.com/alice) | Yes | #ml #a\\<b | good | a \\| b | #research #x\\|y\\* | thinks \\| deeply |'
+    )
+  );
 });
 
 test('regression: evaluateGraphqlResponse catches HTTP 200 GraphQL rate limits and auth errors', () => {

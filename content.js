@@ -514,6 +514,9 @@
   let syncAborted = false;
   let syncing = false;
   let queueBusy = false;
+  let aiRunning = false;
+  let aiRunId = '';
+  let aiAbortReq = false;
   let syncAbort = null;
   let actionAbort = null;
   let bannerMsg = null;
@@ -561,6 +564,11 @@
       renderBanner();
       return;
     }
+    if (aiRunning) {
+      bannerMsg = { kind: 'error', text: t('aiRunningStop'), cancellable: false };
+      renderBanner();
+      return;
+    }
     if (queueBusy) return;
     queue.run(tasks);
   }
@@ -570,8 +578,226 @@
     queue.cancel();
   }
 
+  // ------------------------------------------------------------------ AI tags
+  //
+  // This path never calls X. It asks the background worker to call the user's
+  // own AI endpoint and writes the result through the store.
+
+  const AI_MAX_ITEMS = 200;
+  const AI_CHUNK_SIZE = { following: 20, bookmarks: 10 };
+
+  const AI_ERROR_KEYS = {
+    no_key: 'aiErrNoKey',
+    no_permission: 'aiErrNoPermission',
+    unauthorized: 'aiErrUnauthorized',
+    rate_limited: 'aiErrRateLimited',
+    server_error: 'aiErrServer',
+    network_error: 'aiErrNetwork',
+    timeout: 'aiErrTimeout',
+    aborted: 'aiErrAborted',
+    invalid_json: 'aiErrInvalid',
+    invalid_response: 'aiErrInvalid',
+    invalid_base: 'aiErrInvalidBase',
+  };
+
+  function aiErrorText(code, fallback) {
+    const key = AI_ERROR_KEYS[code];
+    if (key) return t(key);
+    return fallback ? String(fallback).slice(0, 300) : t('aiErrGeneric');
+  }
+
+  function openAIOptions() {
+    if (!alive()) return;
+    try {
+      chrome.runtime.sendMessage({ type: 'ai', op: 'options' }).catch(() => {});
+    } catch {}
+  }
+
+  function stopAI() {
+    if (!aiRunning) return;
+    aiAbortReq = true;
+    if (alive() && aiRunId) {
+      try {
+        chrome.runtime.sendMessage({ type: 'ai', op: 'cancel', runId: aiRunId }).catch(() => {});
+      } catch {}
+    }
+  }
+
+  // Only public profile fields or the post itself ever leave the browser.
+  function aiPublicItem(kind, it) {
+    if (kind === 'following') {
+      return {
+        id: storeMod.keyOfHandle(it.handle),
+        name: it.name || '',
+        handle: it.handle || '',
+        bio: it.bio || '',
+      };
+    }
+    return {
+      id: String(it.id || ''),
+      handle: it.handle || '',
+      name: it.name || '',
+      text: it.text || '',
+      quote: it.quote ? { name: it.quote.name || '', text: it.quote.text || '' } : null,
+    };
+  }
+
+  function aiSameText(existing, result) {
+    return (
+      !!existing &&
+      Array.isArray(existing.tags) &&
+      JSON.stringify(existing.tags) === JSON.stringify(result.tags) &&
+      existing.summary === result.summary
+    );
+  }
+
+  async function runAITags() {
+    if (aiRunning) return;
+    if (syncing || queueBusy) {
+      bannerMsg = { kind: 'error', text: t('aiBusy'), cancellable: false };
+      renderBanner();
+      return;
+    }
+    const kind = activeTab;
+    if (kind !== 'bookmarks' && kind !== 'following') return;
+
+    let items;
+    if (selectMode && selectedIds.size > 0) {
+      items = [];
+      for (const id of selectedIds) {
+        const it = kind === 'bookmarks' ? store.bookmarks.get(id) : store.following.get(id);
+        if (it) items.push(it);
+      }
+    } else {
+      items = shown.slice();
+    }
+    if (!items.length) return;
+
+    const capped = items.length > AI_MAX_ITEMS;
+    if (capped) items = items.slice(0, AI_MAX_ITEMS);
+    const total = items.length;
+    const chunkSize = AI_CHUNK_SIZE[kind];
+    const progressKey = capped ? 'aiRunningCapped' : 'aiRunning';
+
+    aiRunning = true;
+    aiAbortReq = false;
+    aiRunId = `ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    let applied = 0;
+    let processed = 0;
+    let outcome = 'done';
+    let errorText = '';
+    renderToolbar();
+    bannerMsg = { kind: 'info', text: t(progressKey, 0, total), cancellable: 'ai' };
+    renderBanner();
+
+    try {
+      let status = null;
+      try {
+        status = await chrome.runtime.sendMessage({ type: 'ai', op: 'status' });
+      } catch {
+        status = null;
+      }
+      if (!status?.ok) {
+        outcome = 'error';
+        errorText = t('aiErrGeneric');
+        openAIOptions();
+        return;
+      }
+      if (!status.hasKey || !status.configured) {
+        outcome = 'error';
+        errorText = t(status.hasKey ? 'aiErrInvalidBase' : 'aiErrNoKey');
+        openAIOptions();
+        return;
+      }
+      if (!status.permission) {
+        outcome = 'error';
+        errorText = t('aiErrNoPermission');
+        openAIOptions();
+        return;
+      }
+
+      for (let offset = 0; offset < items.length; offset += chunkSize) {
+        if (aiAbortReq) {
+          outcome = 'cancelled';
+          break;
+        }
+        const chunk = items.slice(offset, offset + chunkSize);
+        let res;
+        try {
+          res = await chrome.runtime.sendMessage({
+            type: 'ai',
+            op: 'tag',
+            runId: aiRunId,
+            kind,
+            items: chunk.map((it) => aiPublicItem(kind, it)),
+            lang: chrome.i18n.getUILanguage(),
+          });
+        } catch (e) {
+          res = { ok: false, code: 'network_error', error: String(e?.message || e) };
+        }
+        if (!res?.ok) {
+          if (aiAbortReq || res?.code === 'aborted') {
+            outcome = 'cancelled';
+          } else {
+            outcome = 'error';
+            errorText = aiErrorText(res?.code, res?.error);
+            if (res?.code === 'no_key' || res?.code === 'no_permission') openAIOptions();
+          }
+          break;
+        }
+
+        for (const result of res.results || []) {
+          const existing =
+            kind === 'bookmarks'
+              ? store.bookmarks.get(result.id)?.ai
+              : store.following.get(storeMod.keyOfHandle(result.id))?.ai;
+          const at = aiSameText(existing, result) && existing?.at ? existing.at : Date.now();
+          const changed =
+            kind === 'bookmarks'
+              ? store.setBookmarkAI(result.id, { tags: result.tags, summary: result.summary, at })
+              : store.setFollowingAI(result.id, { tags: result.tags, summary: result.summary, at });
+          if (changed) applied++;
+        }
+
+        processed += chunk.length;
+        bannerMsg = { kind: 'info', text: t(progressKey, processed, total), cancellable: 'ai' };
+        renderBanner();
+        renderTagbar();
+        updateTabBadges();
+        if (open) scheduleRender();
+      }
+    } catch (e) {
+      outcome = 'error';
+      errorText = aiErrorText(e?.code, String(e?.message || e));
+    } finally {
+      aiRunning = false;
+      aiRunId = '';
+      if (outcome === 'cancelled') {
+        bannerMsg = { kind: 'info', text: t('aiCancelled', applied), cancellable: false };
+      } else if (outcome === 'error') {
+        bannerMsg = {
+          kind: 'error',
+          text: t('aiError', errorText || t('aiErrGeneric')),
+          cancellable: false,
+        };
+      } else {
+        bannerMsg = { kind: 'ok', text: t('aiDone', applied), cancellable: false };
+      }
+      renderBanner();
+      renderToolbar();
+      renderTagbar();
+      updateTabBadges();
+      if (open) scheduleRender();
+    }
+  }
+
   async function runAutoSync(op) {
     if (syncing) return;
+    if (aiRunning) {
+      bannerMsg = { kind: 'error', text: t('aiRunningStop'), cancellable: false };
+      renderBanner();
+      return;
+    }
     if (queueBusy) {
       bannerMsg = { kind: 'error', text: t('busyQueue'), cancellable: false };
       renderBanner();
@@ -720,6 +946,7 @@
       <header>
         <div class="row">
           <h2>${t('title')}</h2><span class="count"></span><span class="spacer"></span>
+          <button class="icon ai-settings" aria-label="${t('aiSettings')}" title="${t('aiSettings')}">${ui.ICONS.AI}</button>
           <button class="icon clear" aria-label="${t('clear')}" title="${t('clear')}">${ui.ICONS.TRASH}<span class="label">${t('confirmClear')}</span></button>
           <button class="icon close" aria-label="${t('close')}" title="${t('close')}">${ui.ICONS.CLOSE}</button>
         </div>
@@ -747,6 +974,7 @@
   const search = $('.search');
   const count = $('.count');
   const clearBtn = $('.clear');
+  const aiBtn = $('.ai-settings');
   const chips = $('.chips');
   const tagbar = $('.tagbar');
   const toolbar = $('.toolbar');
@@ -864,9 +1092,17 @@
   function renderChips() {
     const defs = filtersForTab(activeTab);
     if (!defs.some(([id]) => id === filter)) filter = 'all';
-    chips.innerHTML = defs
-      .map(([id, key]) => `<button class="chip" data-f="${id}" aria-pressed="${String(id === filter)}">${t(key)}</button>`)
-      .join('');
+    chips.replaceChildren(
+      ui.h('span', { class: 'group-label', text: t('filter') }),
+      ...defs.map(([id, key]) =>
+        ui.h('button', {
+          class: 'chip',
+          'data-f': id,
+          'aria-pressed': String(id === filter),
+          text: t(key),
+        })
+      )
+    );
   }
 
   function renderTagbar() {
@@ -884,11 +1120,17 @@
     tagbar.hidden = false;
     const focus = captureFocus(tagbar);
     tagbar.replaceChildren(
-      ...tags.map(({ tag, count: c }) =>
+      ui.h('span', { class: 'group-label', text: t('filterTags') }),
+      ...tags.map(({ tag, count: c, ai }) =>
         ui.h(
           'button',
-          { class: 'tag-chip', 'data-tag': tag, 'aria-pressed': String(activeTag === tag) },
-          `#${tag} (${c})`
+          {
+            class: `tag-chip${ai ? ' ai' : ''}`,
+            'data-tag': tag,
+            'aria-pressed': String(activeTag === tag),
+            title: ai ? t('aiTagged') : undefined,
+          },
+          `${ai ? '✦ ' : ''}#${tag} (${c})`
         )
       )
     );
@@ -906,14 +1148,20 @@
       ui.h('button', {
         class: `tbtn primary`,
         'data-act': syncing ? 'stop-sync' : 'sync',
-        disabled: !syncing && queueBusy,
+        disabled: !syncing && (queueBusy || aiRunning),
         text: syncing ? t('stopSync') : t('syncNow'),
       }),
       ui.h('button', {
         class: `tbtn ${selectMode ? 'active' : ''}`,
         'data-act': 'toggle-select',
-        disabled: syncing,
+        disabled: syncing || aiRunning,
         text: selectMode ? t('cancelSelect') : t('selectMode'),
+      }),
+      ui.h('button', {
+        class: 'tbtn',
+        'data-act': 'ai-tags',
+        disabled: syncing || queueBusy || aiRunning,
+        text: t('aiTags'),
       })
     );
 
@@ -922,7 +1170,7 @@
         ui.h('button', {
           class: 'tbtn',
           'data-act': 'select-all',
-          disabled: syncing,
+          disabled: syncing || aiRunning,
           text: t('selectAll'),
         })
       );
@@ -935,7 +1183,7 @@
           ui.h('button', {
             class: `tbtn danger ${armedBatch ? 'armed' : ''}`,
             'data-act': 'batch-exec',
-            disabled: syncing,
+            disabled: syncing || aiRunning,
             text: armedBatch ? t('confirmAction') : label,
           })
         );
@@ -955,7 +1203,9 @@
     const defs = filtersForTab(activeTab);
     if (!defs.some(([f]) => f === id)) id = 'all';
     filter = id;
-    for (const c of chips.children) c.setAttribute('aria-pressed', String(c.dataset.f === id));
+    for (const c of chips.querySelectorAll('.chip')) {
+      c.setAttribute('aria-pressed', String(c.dataset.f === id));
+    }
     if (saveFlag && activeTab === 'rewind' && alive()) {
       chrome.storage.local.set({ filter: id }).catch(() => {});
     }
@@ -1052,10 +1302,25 @@
           )
         : null,
       media,
-      withManage && it.tags?.length
-        ? ui.h('div', { class: 'pills' }, ...it.tags.map((tg) => ui.h('span', { class: 'pill tag', text: `#${tg}` })))
+      withManage && (it.tags?.length || it.ai?.tags?.length)
+        ? ui.h(
+            'div',
+            { class: 'pills' },
+            ...(it.tags || []).map((tg) => ui.h('span', { class: 'pill tag', text: `#${tg}` })),
+            ...(it.ai?.tags || []).map((tg) =>
+              ui.h('span', { class: 'pill ai', title: t('aiTagged'), text: `✦ #${tg}` })
+            )
+          )
         : null,
-      withManage && it.note ? ui.h('div', { class: 'note-box', dir: 'auto', text: it.note }) : null
+      withManage && it.note ? ui.h('div', { class: 'note-box', dir: 'auto', text: it.note }) : null,
+      withManage && it.ai?.summary
+        ? ui.h('div', {
+            class: 'note-box ai-note',
+            dir: 'auto',
+            title: t('aiTagged'),
+            text: `✦ ${it.ai.summary}`,
+          })
+        : null
     );
 
     const anchor = ui.h('a', { class: 'card', href: it.url, target: '_blank', rel: 'noopener' }, avatarEl(it), body);
@@ -1110,6 +1375,9 @@
       pills.push(ui.h('span', { class: 'pill', text: t('neverSeenInHome') }));
     }
     for (const tg of u.tags || []) pills.push(ui.h('span', { class: 'pill tag', text: `#${tg}` }));
+    for (const tg of u.ai?.tags || []) {
+      pills.push(ui.h('span', { class: 'pill ai', title: t('aiTagged'), text: `✦ #${tg}` }));
+    }
 
     const anchor = ui.h(
       'a',
@@ -1126,7 +1394,15 @@
         ),
         u.bio ? ui.h('div', { class: 'text', dir: 'auto', text: u.bio }) : null,
         pills.length ? ui.h('div', { class: 'pills' }, ...pills) : null,
-        u.note ? ui.h('div', { class: 'note-box', dir: 'auto', text: u.note }) : null
+        u.note ? ui.h('div', { class: 'note-box', dir: 'auto', text: u.note }) : null,
+        u.ai?.summary
+          ? ui.h('div', {
+              class: 'note-box ai-note',
+              dir: 'auto',
+              title: t('aiTagged'),
+              text: `✦ ${u.ai.summary}`,
+            })
+          : null
       )
     );
 
@@ -1356,6 +1632,7 @@
 
   fab.addEventListener('click', () => setOpen(!open));
   $('.close').addEventListener('click', () => setOpen(false));
+  aiBtn.addEventListener('click', () => openAIOptions());
   addEventListener('pointerdown', (e) => {
     if (open && !e.composedPath().includes(host)) setOpen(false);
   }, true);
@@ -1456,6 +1733,8 @@
       }
       if (tasks.length) startQueue(tasks);
       renderToolbar();
+    } else if (act === 'ai-tags') {
+      runAITags();
     } else if (act === 'export-json') {
       const ts = new Date().toISOString().slice(0, 10);
       if (activeTab === 'bookmarks') {
@@ -1480,6 +1759,8 @@
       syncAbort?.abort();
     } else if (mode === 'queue') {
       stopQueue();
+    } else if (mode === 'ai') {
+      stopAI();
     }
   });
 
@@ -1593,6 +1874,7 @@
     }
     disarmClear();
     stopQueue();
+    stopAI();
     syncAborted = true;
     syncAbort?.abort();
     if (activeTab === 'bookmarks' || activeTab === 'following') {

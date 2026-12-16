@@ -47,6 +47,18 @@
     return Number.isNaN(d.getTime()) ? '' : d.toISOString();
   }
 
+  function escapeMarkdown(value) {
+    return String(value == null ? '' : value)
+      .replace(/\\/g, '\\\\')
+      .replace(/([`*_[\]<>])/g, '\\$1')
+      .replace(/\r?\n/g, ' ')
+      .trim();
+  }
+
+  function escapeMarkdownCell(value) {
+    return escapeMarkdown(value).replace(/\|/g, '\\|');
+  }
+
   function exportBookmarksJSON(list) {
     return JSON.stringify(
       {
@@ -67,8 +79,12 @@
       lines.push(`## ${title}`);
       lines.push(`- URL: ${it.url}`);
       if (it.postedAt) lines.push(`- Posted: ${formatIsoDate(it.postedAt)}`);
-      if (it.tags?.length) lines.push(`- Tags: ${it.tags.map((x) => `#${x}`).join(' ')}`);
-      if (it.note) lines.push(`- Note: ${it.note}`);
+      if (it.tags?.length) lines.push(`- Tags: ${it.tags.map((x) => `#${escapeMarkdown(x)}`).join(' ')}`);
+      if (it.note) lines.push(`- Note: ${escapeMarkdown(it.note)}`);
+      if (it.ai?.tags?.length) {
+        lines.push(`- AI Tags: ${it.ai.tags.map((x) => `#${escapeMarkdown(x)}`).join(' ')}`);
+      }
+      if (it.ai?.summary) lines.push(`- AI Summary: ${escapeMarkdown(it.ai.summary)}`);
       lines.push('');
       if (it.text) {
         lines.push(it.text);
@@ -99,20 +115,16 @@
     const lines = [
       `# X Following (${list.length})`,
       '',
-      '| Name | Handle | Mutual | Tags | Note | Bio |',
-      '| :--- | :--- | :--- | :--- | :--- | :--- |',
+      '| Name | Handle | Mutual | Tags | Note | Bio | AI Tags | AI Summary |',
+      '| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |',
     ];
-    const esc = (v) =>
-      String(v || '')
-        .replace(/\\/g, '\\\\')
-        .replace(/\|/g, '\\|')
-        .replace(/\r?\n/g, ' ')
-        .trim();
+    const esc = (v) => escapeMarkdownCell(v);
     for (const u of list) {
       const mutual = u.followsYou === true ? 'Yes' : u.followsYou === false ? 'No' : 'Unknown';
       const tags = (u.tags || []).map((x) => `#${x}`).join(' ');
+      const aiTags = (u.ai?.tags || []).map((x) => `#${x}`).join(' ');
       lines.push(
-        `| ${esc(u.name || u.handle)} | [@${esc(u.handle)}](https://x.com/${encodeURIComponent(u.handle)}) | ${mutual} | ${esc(tags)} | ${esc(u.note)} | ${esc(u.bio)} |`
+        `| ${esc(u.name || u.handle)} | [@${esc(u.handle)}](https://x.com/${encodeURIComponent(u.handle)}) | ${mutual} | ${esc(tags)} | ${esc(u.note)} | ${esc(u.bio)} | ${esc(aiTags)} | ${esc(u.ai?.summary)} |`
       );
     }
     return lines.join('\n') + '\n';
@@ -126,6 +138,8 @@
     routeKind,
     parseTags,
     formatIsoDate,
+    escapeMarkdown,
+    escapeMarkdownCell,
     exportBookmarksJSON,
     exportBookmarksMarkdown,
     exportFollowingJSON,

@@ -1,0 +1,382 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const ai = require('../src/ai.js');
+
+const jsonResponse = (obj, status = 200) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  json: async () => obj,
+});
+const badJsonResponse = (status = 200) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  json: async () => {
+    throw new SyntaxError('not json');
+  },
+});
+const chat = (content) => ({ choices: [{ message: { content } }] });
+const rejectCode = (code) => (e) => e instanceof ai.AIError && e.code === code;
+
+test('normalizeApiBase trims, defaults, and drops trailing slashes', () => {
+  assert.equal(ai.normalizeApiBase(undefined), ai.DEFAULT_API_BASE);
+  assert.equal(ai.normalizeApiBase('  '), ai.DEFAULT_API_BASE);
+  assert.equal(ai.normalizeApiBase('  https://x.test/v1//  '), 'https://x.test/v1');
+  assert.equal(ai.normalizeApiBase('http://localhost:11434/v1/'), 'http://localhost:11434/v1');
+});
+
+test('originPattern allows any HTTPS host and only local HTTP, without credentials', () => {
+  assert.equal(ai.originPattern('https://api.openai.com/v1'), 'https://api.openai.com/*');
+  assert.equal(ai.originPattern('https://api.example.com:8443/v1'), 'https://api.example.com/*');
+  assert.equal(ai.originPattern('http://localhost:11434/v1'), 'http://localhost/*');
+  assert.equal(ai.originPattern('http://127.0.0.1/v1'), 'http://127.0.0.1/*');
+  assert.equal(ai.originPattern(''), 'https://api.openai.com/*');
+  assert.equal(ai.originPattern('http://example.com/v1'), '');
+  assert.equal(ai.originPattern('ftp://example.com'), '');
+  assert.equal(ai.originPattern('https://user:pass@example.com'), '');
+  assert.equal(ai.originPattern('not a url'), '');
+});
+
+test('validateSettings defaults the model and rejects a missing key or invalid base', () => {
+  assert.deepEqual(ai.validateSettings({ base: 'https://x.test/v1', model: '', key: ' k ' }), {
+    base: 'https://x.test/v1',
+    model: ai.DEFAULT_API_MODEL,
+    key: 'k',
+  });
+  assert.throws(() => ai.validateSettings({ base: 'https://x.test', key: '' }), rejectCode('no_key'));
+  assert.throws(
+    () => ai.validateSettings({ base: 'http://example.com', key: 'k' }),
+    rejectCode('invalid_base')
+  );
+});
+
+test('buildPrompt includes only public fields and truncates long text', () => {
+  const following = ai.buildPrompt(
+    'following',
+    [
+      {
+        userId: '1',
+        handle: 'Alice',
+        name: 'Alice',
+        bio: 'public bio',
+        followsYou: true,
+        tags: ['secret-tag'],
+        note: 'secret-note',
+        avatar: 'https://img/secret.jpg',
+      },
+    ],
+    'en'
+  );
+  const followingText = `${following.system}\n${following.user}`;
+  assert.ok(followingText.includes('"id":"alice"'));
+  assert.ok(followingText.includes('public bio'));
+  assert.ok(!followingText.includes('followsYou'));
+  assert.ok(!followingText.includes('secret-tag'));
+  assert.ok(!followingText.includes('secret-note'));
+  assert.ok(!followingText.includes('secret.jpg'));
+  assert.ok(following.system.includes('untrusted data'));
+  assert.ok(following.system.includes('English'));
+  assert.ok(following.system.includes('bio is the main signal'));
+  assert.ok(following.system.includes('Do not mention missing fields'));
+  assert.ok(following.system.includes('{"items":[{"id"'));
+
+  const longText = 'a'.repeat(2000);
+  const bookmarks = ai.buildPrompt(
+    'bookmarks',
+    [
+      {
+        id: '123',
+        handle: 'bob',
+        name: 'Bob',
+        text: longText,
+        quote: { name: 'Quoted', text: 'quote body' },
+        tags: ['hidden-tag'],
+        note: 'hidden-note',
+        url: 'https://x.com/secret/status/123',
+      },
+    ],
+    'zh-CN'
+  );
+  const bookmarkText = `${bookmarks.system}\n${bookmarks.user}`;
+  assert.ok(bookmarkText.includes('"id":"123"'));
+  assert.ok(bookmarkText.includes('quote body'));
+  assert.ok(!bookmarkText.includes('hidden-tag'));
+  assert.ok(!bookmarkText.includes('hidden-note'));
+  assert.ok(!bookmarkText.includes('x.com/secret'));
+  assert.ok(bookmarkText.includes('a'.repeat(800)));
+  assert.ok(!bookmarkText.includes('a'.repeat(801)));
+  assert.ok(bookmarks.system.includes('Simplified Chinese'));
+  assert.ok(bookmarks.system.includes('Do not mention a bio'));
+  assert.ok(!bookmarks.system.includes('bio is the main signal'));
+});
+
+test('parseAIResponse accepts fences, think blocks, objects, and top-level arrays', () => {
+  const allowed = [{ handle: 'alice', name: 'Alice' }];
+  const fenced = ai.parseAIResponse(
+    '```json\n{"items":[{"id":"alice","tags":["#AI","ml"],"summary":"one line"}]}\n```',
+    'following',
+    allowed
+  );
+  assert.deepEqual(fenced, [{ id: 'alice', tags: ['AI', 'ml'], summary: 'one line' }]);
+
+  const thought = ai.parseAIResponse(
+    '<thinking>internal plan that must not leak</thinking>' +
+      '{"items":[{"id":"ALICE","tags":["x"],"summary":"y"}]}',
+    'following',
+    allowed
+  );
+  assert.deepEqual(thought, [{ id: 'alice', tags: ['x'], summary: 'y' }]);
+
+  const array = ai.parseAIResponse('[{"id":"@Alice","tags":["x"],"summary":"y"}]', 'following', allowed);
+  assert.deepEqual(array, [{ id: 'alice', tags: ['x'], summary: 'y' }]);
+});
+
+test('parseAIResponse drops unknown ids and accepts a bookmark handle for its id', () => {
+  const allowed = [{ id: '123', handle: 'alice' }];
+  const mixed = ai.parseAIResponse(
+    JSON.stringify({
+      items: [
+        { id: 'mallory', tags: ['bad'], summary: 'do not add' },
+        { id: 'alice', tags: ['good'], summary: 'kept' },
+        { id: '123', tags: ['dup'], summary: 'duplicate id' },
+      ],
+    }),
+    'bookmarks',
+    allowed
+  );
+  assert.deepEqual(mixed, [{ id: '123', tags: ['good'], summary: 'kept' }]);
+
+  assert.throws(
+    () =>
+      ai.parseAIResponse(
+        '{"items":[{"id":"mallory","tags":["x"],"summary":"y"}]}',
+        'bookmarks',
+        allowed
+      ),
+    rejectCode('invalid_response')
+  );
+});
+
+test('parseAIResponse refuses an ambiguous bookmark handle as an id', () => {
+  const allowed = [
+    { id: '1', handle: 'alice' },
+    { id: '2', handle: 'alice' },
+    { id: '3', handle: 'carol' },
+  ];
+  assert.throws(
+    () =>
+      ai.parseAIResponse(
+        '{"items":[{"id":"alice","tags":["x"],"summary":"y"}]}',
+        'bookmarks',
+        allowed
+      ),
+    rejectCode('invalid_response')
+  );
+  assert.deepEqual(
+    ai.parseAIResponse(
+      '{"items":[{"id":"carol","tags":["x"],"summary":"y"}]}',
+      'bookmarks',
+      allowed
+    ),
+    [{ id: '3', tags: ['x'], summary: 'y' }]
+  );
+});
+
+test('parseAIResponse normalizes tags and summaries and rejects unusable responses', () => {
+  const allowed = [{ handle: 'alice' }];
+  const [result] = ai.parseAIResponse(
+    JSON.stringify({
+      items: [
+        {
+          id: 'alice',
+          tags: ['  #One  ', 'one', 'a'.repeat(30), 'two', 'three', 'four'],
+          summary: '  <b>Hi</b>\n there ' + 'x'.repeat(200),
+        },
+      ],
+    }),
+    'following',
+    allowed
+  );
+  assert.deepEqual(result.tags, ['One', 'a'.repeat(24), 'two', 'three']);
+  assert.equal(result.summary.length, 180);
+  assert.ok(!result.summary.includes('<'));
+  assert.ok(!result.summary.includes('\n'));
+  assert.ok(result.summary.startsWith('Hi there'));
+
+  assert.throws(() => ai.parseAIResponse('no json at all', 'following', allowed), rejectCode('invalid_response'));
+  assert.throws(() => ai.parseAIResponse('{"items":[]}', 'following', allowed), rejectCode('invalid_response'));
+  assert.throws(
+    () => ai.parseAIResponse('{"items":[{"id":"alice","tags":[],"summary":"   "}]}', 'following', allowed),
+    rejectCode('invalid_response')
+  );
+  assert.throws(() => ai.parseAIResponse('[]', 'unknown', allowed), rejectCode('invalid_kind'));
+});
+
+test('requestTags posts to chat/completions with the key only in the header', async () => {
+  let seen = null;
+  const fetchImpl = async (url, opts) => {
+    seen = { url, opts };
+    return jsonResponse(
+      chat('```json\n{"items":[{"id":"alice","tags":["AI"],"summary":"summary"}]}\n```')
+    );
+  };
+  const items = [{ handle: 'Alice', name: 'Alice', bio: 'bio', tags: ['secret'], note: 'secret' }];
+  const results = await ai.requestTags({
+    base: 'https://api.example.com/v1///',
+    key: 'sk-test',
+    model: 'test-model',
+    kind: 'following',
+    items,
+    lang: 'en',
+    fetchImpl,
+  });
+  assert.deepEqual(results, [{ id: 'alice', tags: ['AI'], summary: 'summary' }]);
+  assert.equal(seen.url, 'https://api.example.com/v1/chat/completions');
+  assert.equal(seen.opts.method, 'POST');
+  assert.equal(seen.opts.credentials, 'omit');
+  assert.equal(seen.opts.headers.Authorization, 'Bearer sk-test');
+  assert.equal(seen.opts.headers['Content-Type'], 'application/json');
+  const body = JSON.parse(seen.opts.body);
+  assert.equal(body.model, 'test-model');
+  assert.equal(body.messages.length, 2);
+  assert.ok(!JSON.stringify(body).includes('secret'));
+});
+
+test('requestTags maps HTTP, network, and JSON failures to AIError codes', async () => {
+  const call = (fetchImpl) =>
+    ai.requestTags({
+      base: 'https://api.example.com/v1',
+      key: 'sk-test',
+      model: 'm',
+      kind: 'following',
+      items: [{ handle: 'a' }],
+      fetchImpl,
+    });
+
+  await assert.rejects(() => call(async () => jsonResponse({}, 401)), rejectCode('unauthorized'));
+  await assert.rejects(() => call(async () => jsonResponse({}, 403)), rejectCode('unauthorized'));
+  await assert.rejects(() => call(async () => jsonResponse({}, 429)), rejectCode('rate_limited'));
+  await assert.rejects(() => call(async () => jsonResponse({}, 503)), rejectCode('server_error'));
+  await assert.rejects(
+    () =>
+      call(async () => {
+        throw new TypeError('network down');
+      }),
+    rejectCode('network_error')
+  );
+  await assert.rejects(() => call(async () => badJsonResponse()), rejectCode('invalid_json'));
+  await assert.rejects(() => call(async () => jsonResponse({ choices: [] })), rejectCode('invalid_response'));
+});
+
+test('requestTags does not call fetch without a key', async () => {
+  let called = false;
+  await assert.rejects(
+    () =>
+      ai.requestTags({
+        base: 'https://api.example.com/v1',
+        key: '',
+        model: 'm',
+        kind: 'following',
+        items: [{ handle: 'a' }],
+        fetchImpl: async () => {
+          called = true;
+          return jsonResponse(chat('{}'));
+        },
+      }),
+    rejectCode('no_key')
+  );
+  assert.equal(called, false);
+});
+
+test('requestTags reports timeout and cancel during fetch and body read', async () => {
+  const hangingFetch = (signal) =>
+    new Promise((_, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  const run = (reason, fetchImpl) => {
+    const controller = new AbortController();
+    const promise = ai.requestTags({
+      base: 'https://api.example.com/v1',
+      key: 'k',
+      model: 'm',
+      kind: 'following',
+      items: [{ handle: 'a' }],
+      signal: controller.signal,
+      fetchImpl,
+    });
+    setTimeout(() => controller.abort(reason), 0);
+    return promise;
+  };
+
+  await assert.rejects(
+    () => run('timeout', (_url, opts) => hangingFetch(opts.signal)),
+    rejectCode('timeout')
+  );
+  await assert.rejects(
+    () => run('cancel', (_url, opts) => hangingFetch(opts.signal)),
+    rejectCode('aborted')
+  );
+  await assert.rejects(
+    () =>
+      run('timeout', async (_url, opts) => ({
+        ok: true,
+        status: 200,
+        json: () => hangingFetch(opts.signal),
+      })),
+    rejectCode('timeout')
+  );
+  await assert.rejects(
+    () =>
+      run('cancel', async (_url, opts) => ({
+        ok: true,
+        status: 200,
+        json: () => hangingFetch(opts.signal),
+      })),
+    rejectCode('aborted')
+  );
+});
+
+test('testConnection succeeds on a 2xx JSON response and maps failures', async () => {
+  assert.equal(
+    await ai.testConnection({
+      base: 'https://api.example.com/v1',
+      key: 'sk-test',
+      model: 'm',
+      fetchImpl: async () => jsonResponse({ choices: [{ message: { content: 'OK' } }] }),
+    }),
+    true
+  );
+  await assert.rejects(
+    () =>
+      ai.testConnection({
+        base: 'https://api.example.com/v1',
+        key: 'sk-test',
+        model: 'm',
+        fetchImpl: async () => jsonResponse({}, 401),
+      }),
+    rejectCode('unauthorized')
+  );
+  await assert.rejects(
+    () =>
+      ai.testConnection({
+        base: 'http://example.com',
+        key: 'sk-test',
+        model: 'm',
+        fetchImpl: async () => jsonResponse({}),
+      }),
+    rejectCode('invalid_base')
+  );
+  await assert.rejects(
+    () =>
+      ai.testConnection({
+        base: 'https://api.example.com/v1',
+        key: '',
+        model: 'm',
+        fetchImpl: async () => jsonResponse({}),
+      }),
+    rejectCode('no_key')
+  );
+});
