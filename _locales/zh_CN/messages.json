@@ -119,7 +119,7 @@
   "aiRunningStop": { "message": "正在生成 AI 标签，请先取消后再同步或执行操作。" },
   "aiRunning": { "message": "正在生成 AI 标签 $DONE$/$TOTAL$…", "placeholders": { "done": { "content": "$1" }, "total": { "content": "$2" } }},
   "aiBioMissing": { "message": "有 $COUNT$ 个关注账号还没有简介。请先点“自动同步”补全（中途暂停就再点一次），再重新运行 AI 标签。", "placeholders": { "count": { "content": "$1" } }},
-  "aiRunningCapped": { "message": "正在生成 AI 标签 $DONE$/$TOTAL$（仅当前显示的前 200 项）…", "placeholders": { "done": { "content": "$1" }, "total": { "content": "$2" } }},
+  "aiRunningCapped": { "message": "正在生成 AI 标签 $DONE$/$TOTAL$（每批最多 200 项）…", "placeholders": { "done": { "content": "$1" }, "total": { "content": "$2" } }},
   "aiDone": { "message": "已为 $COUNT$ 项添加 AI 标签。", "placeholders": { "count": { "content": "$1" } }},
   "aiCancelled": { "message": "已取消 AI 标签（已更新 $COUNT$ 项）。", "placeholders": { "count": { "content": "$1" } }},
   "aiError": { "message": "AI 标签失败：$ERROR$", "placeholders": { "error": { "content": "$1" } }},

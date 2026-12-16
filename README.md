@@ -39,7 +39,7 @@ Requires Chrome 116 or newer.
 ### AI-assisted tagging
 
 - Off until you choose and configure an engine in AI settings. Two engines are supported. An OpenAI-compatible chat endpoint (API base URL, model ID, API key) tags bookmarks, suggests tags, and can also tag Following with required summaries. A TypeSafe Jev decision model endpoint (API base URL including `/v1`, model ID default `jev-latest`, optional API key) tags Following accounts faster with one tag per account and no note.
-- Runs only when you click AI Tags. It processes the current filtered list, or the selected items in select mode, and stops at the first 200 items. The decision engine applies to Following only; bookmarks and tag suggestions always use the LLM endpoint, even when the decision engine is selected.
+- Runs only when you click AI Tags. It processes the current filtered list, or the selected items in select mode, in batches capped at 200 items per click. Without a selection, each click takes up to 200 untagged items first, then rotates through the oldest AI-tagged items so repeated clicks cover the whole list. The decision engine applies to Following only; bookmarks and tag suggestions always use the LLM endpoint, even when the decision engine is selected.
 - Sends only public fields. For Following, it sends the display name, handle, and bio to the active engine. For bookmarks, it sends the post text, the quoted post's author and text, the author's name and handle, and the post ID to the LLM endpoint. It never sends your tags, notes, item URLs, cookies, or OCR text.
 - LLM results must include a non-empty summary. Decision results return one tag from the active vocabulary and leave the summary empty. Results are stored as a separate `ai` object with `tags` and `summary`. Your tags and notes stay untouched. AI tags appear with a ✦ marker, work with search and tag filters, and are included in exports.
 - The Following tag vocabulary is editable in AI settings. The default 31 tags are AI, Machine Learning, Research, Science, Robotics, Software, Open Source, Technology, Data, Academia, Education, Art, Illustration, Design, Music, Anime, Gaming, VTuber, Books, Writing, Media, Business, Company, Politics, Activism, LGBTQ, R18, Japan, China, Korea, Personal. You can add or remove up to 200 tags, each up to 24 characters, or reset to the defaults. Stored AI tags are pruned to the active list when the vocabulary changes; default aliases apply only while their default tag is active.
@@ -161,6 +161,7 @@ node test/mobile.mjs    # phone layout and touch controls
 node test/ocr.mjs       # local OCR download, recognition, search, and clearing
 node test/features.mjs  # multi-tab writes, owner checks, sync resume, XSS, confirmed actions
 node test/ai-ui.mjs     # AI settings, tag editing/suggestions, LLM and decision engines, privacy boundary
+node test/ai-batch.mjs  # AI Tags rotates through untagged items, then oldest tags
 ```
 
 The OCR test needs network access the first time so Tesseract.js can download its language data.

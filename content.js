@@ -693,13 +693,20 @@
     };
   }
 
-  function aiSameText(existing, result) {
-    return (
-      !!existing &&
-      Array.isArray(existing.tags) &&
-      JSON.stringify(existing.tags) === JSON.stringify(result.tags) &&
-      existing.summary === result.summary
-    );
+  // Prefer items that have never been AI-tagged. Once all items are tagged,
+  // rotate from the oldest ai.at so repeated runs cover the whole list.
+  function aiBatchSelection(list) {
+    const untagged = [];
+    const tagged = [];
+    for (const it of list) {
+      if (it?.ai) tagged.push(it);
+      else untagged.push(it);
+    }
+    if (untagged.length) return untagged;
+    return tagged
+      .map((it, index) => ({ it, index, at: Number(it.ai?.at) || 0 }))
+      .sort((a, b) => a.at - b.at || a.index - b.index)
+      .map((entry) => entry.it);
   }
 
   async function runAITags() {
@@ -720,7 +727,11 @@
         if (it) items.push(it);
       }
     } else {
-      items = shown.slice();
+      const current = shown.map((it) => {
+        if (kind === 'bookmarks') return store.bookmarks.get(String(it.id)) || it;
+        return store.following.get(storeMod.keyOfHandle(it.handle)) || it;
+      });
+      items = aiBatchSelection(current);
     }
     if (!items.length) return;
 
@@ -821,11 +832,7 @@
         }
 
         for (const result of res.results || []) {
-          const existing =
-            kind === 'bookmarks'
-              ? store.bookmarks.get(result.id)?.ai
-              : store.following.get(storeMod.keyOfHandle(result.id))?.ai;
-          const at = aiSameText(existing, result) && existing?.at ? existing.at : Date.now();
+          const at = Date.now();
           const changed =
             kind === 'bookmarks'
               ? store.setBookmarkAI(result.id, { tags: result.tags, summary: result.summary, at })

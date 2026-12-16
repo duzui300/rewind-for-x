@@ -119,7 +119,7 @@
   "aiRunningStop": { "message": "AI tagging is running. Stop it before syncing or acting on items." },
   "aiRunning": { "message": "AI tagging $DONE$/$TOTAL$…", "placeholders": { "done": { "content": "$1" }, "total": { "content": "$2" } }},
   "aiBioMissing": { "message": "Profile bios are missing for $COUNT$ followed accounts. Tap Auto-Sync to load them (run it again if it pauses), then run AI Tags again.", "placeholders": { "count": { "content": "$1" } }},
-  "aiRunningCapped": { "message": "AI tagging $DONE$/$TOTAL$ (first 200 shown items)…", "placeholders": { "done": { "content": "$1" }, "total": { "content": "$2" } }},
+  "aiRunningCapped": { "message": "AI tagging $DONE$/$TOTAL$ (batch of up to 200)…", "placeholders": { "done": { "content": "$1" }, "total": { "content": "$2" } }},
   "aiDone": { "message": "AI tags added to $COUNT$ items.", "placeholders": { "count": { "content": "$1" } }},
   "aiCancelled": { "message": "AI tagging cancelled ($COUNT$ updated).", "placeholders": { "count": { "content": "$1" } }},
   "aiError": { "message": "AI tagging failed: $ERROR$", "placeholders": { "error": { "content": "$1" } }},
