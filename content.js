@@ -298,6 +298,8 @@
       pendingOps.push({ collection, op, item: event.item });
     } else if (op === 'remove' && event.id != null) {
       pendingOps.push({ collection, op, id: event.id });
+    } else if (op === 'clearAI' && event.id != null) {
+      pendingOps.push({ collection, op, id: event.id });
     } else if (op === 'clear') {
       pendingOps.push({ collection, op });
     } else {
@@ -371,6 +373,7 @@
     } else if (collection === 'following') {
       if (op.op === 'upsert' && op.item) store.upsertFollowing(op.item);
       else if (op.op === 'remove' && op.id != null) store.removeFollowing(op.id);
+      else if (op.op === 'clearAI' && op.id != null) store.clearFollowingAI(op.id);
     }
   }
 
@@ -607,7 +610,31 @@
   // never stored. The first launch after an upgrade resets the Following sync
   // cursor so Auto-Sync fetches from the top and backfills the field.
   const FOLLOWING_SCHEMA_VERSION = 2;
-  const FOLLOWING_TAG_VERSION = 2;
+  const FOLLOWING_TAG_VERSION = 3;
+  let followingCatalog = shared.FOLLOWING_TAGS.slice();
+
+  function catalogFromStorage(raw) {
+    const defaults = shared.normalizeFollowingCatalog(shared.FOLLOWING_TAGS);
+    if (!Array.isArray(raw)) return defaults;
+    const list = shared.normalizeFollowingCatalog(raw);
+    return list.length ? list : defaults;
+  }
+
+  function pruneFollowingAI() {
+    for (const u of [...store.following.values()]) {
+      const prev = u.ai;
+      if (!prev) continue;
+      const prevTags = Array.isArray(prev.tags) ? prev.tags : [];
+      const tags = shared.canonicalFollowingTags(prevTags, followingCatalog);
+      const summary = String(prev.summary || '');
+      if (!tags.length && !summary) {
+        store.clearFollowingAI(u.handle);
+        continue;
+      }
+      if (JSON.stringify(tags) === JSON.stringify(prevTags)) continue;
+      store.setFollowingAI(u.handle, { tags, summary, at: prev.at });
+    }
+  }
 
   const AI_ERROR_KEYS = {
     no_key: 'aiErrNoKey',
@@ -621,6 +648,7 @@
     invalid_json: 'aiErrInvalid',
     invalid_response: 'aiErrInvalid',
     invalid_base: 'aiErrInvalidBase',
+    no_tags: 'aiErrNoTags',
   };
 
   function aiErrorText(code, fallback) {
@@ -727,7 +755,7 @@
     try {
       let status = null;
       try {
-        status = await chrome.runtime.sendMessage({ type: 'ai', op: 'status' });
+        status = await chrome.runtime.sendMessage({ type: 'ai', op: 'status', kind });
       } catch {
         status = null;
       }
@@ -737,9 +765,15 @@
         openAIOptions();
         return;
       }
-      if (!status.hasKey || !status.configured) {
+      if (!status.configured) {
         outcome = 'error';
-        errorText = t(status.hasKey ? 'aiErrInvalidBase' : 'aiErrNoKey');
+        errorText = t(
+          status.missingKey
+            ? 'aiErrNoKey'
+            : status.baseValid
+              ? 'aiErrGeneric'
+              : 'aiErrInvalidBase'
+        );
         openAIOptions();
         return;
       }
@@ -775,7 +809,13 @@
           } else {
             outcome = 'error';
             errorText = aiErrorText(res?.code, res?.error);
-            if (res?.code === 'no_key' || res?.code === 'no_permission') openAIOptions();
+            if (
+              res?.code === 'no_key' ||
+              res?.code === 'no_permission' ||
+              res?.code === 'no_tags'
+            ) {
+              openAIOptions();
+            }
           }
           break;
         }
@@ -2039,6 +2079,13 @@
       updateTabBadges();
       if (open && activeTab === 'following') scheduleRender();
     }
+    if (changes.followingTags && ready) {
+      followingCatalog = catalogFromStorage(changes.followingTags.newValue);
+      pruneFollowingAI();
+      renderTagbar();
+      if (open) scheduleRender();
+      updateTabBadges();
+    }
     if (changes[cursorStorageKey]) cursors = changes[cursorStorageKey].newValue || {};
   });
 
@@ -2062,6 +2109,7 @@
       'ocrState',
       'followingSchema',
       'followingTagVersion',
+      'followingTags',
       cursorStorageKey,
     ])
     .then((s) => {
@@ -2100,14 +2148,10 @@
         }
       }
 
-      // Collapse free-form AI tags from older runs onto the fixed vocabulary.
+      // Collapse free-form AI tags from older runs onto the active vocabulary.
+      followingCatalog = catalogFromStorage(s.followingTags);
+      pruneFollowingAI();
       if (s.followingTagVersion !== FOLLOWING_TAG_VERSION) {
-        for (const u of store.following.values()) {
-          if (!u.ai?.tags?.length) continue;
-          const tags = shared.canonicalFollowingTags(u.ai.tags);
-          if (JSON.stringify(tags) === JSON.stringify(u.ai.tags)) continue;
-          store.setFollowingAI(u.handle, { tags, summary: u.ai.summary, at: u.ai.at });
-        }
         chrome.storage.local
           .set({ followingTagVersion: FOLLOWING_TAG_VERSION })
           .catch(() => {});

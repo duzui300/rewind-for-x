@@ -430,3 +430,307 @@ test('testConnection succeeds on a 2xx JSON response and maps failures', async (
     rejectCode('no_key')
   );
 });
+
+test('active tag catalog edits, aliases, criteria, and validation', () => {
+  assert.deepEqual(
+    shared.normalizeFollowingCatalog(['#AI', 'ai', '<b>Robotics</b>', 'x'.repeat(30), '  ']),
+    ['AI', 'Robotics', 'x'.repeat(24)]
+  );
+  const many = shared.normalizeFollowingCatalog(Array.from({ length: 260 }, (_, i) => `tag${i}`));
+  assert.equal(many.length, shared.MAX_FOLLOWING_TAGS);
+  const catalog = ['AI', 'Custom Tag', 'Open Source'];
+  assert.deepEqual(
+    shared.canonicalFollowingTags(['ai', 'ml', 'custom tag', 'open-source', 'oss'], catalog),
+    ['AI', 'Custom Tag', 'Open Source']
+  );
+  assert.equal(
+    shared.canonicalFollowingTag('nsfw', catalog),
+    '',
+    'aliases only apply while their default tag is active'
+  );
+  assert.equal(
+    shared.canonicalFollowingTag('machine learning', ['AI', 'Machine Learning']),
+    'Machine Learning'
+  );
+  assert.equal(
+    shared.canonicalFollowingTag('openai', ['AI', 'OpenAI']),
+    'OpenAI',
+    'an active custom tag overrides a default alias'
+  );
+  const criteria = shared.followingTagCriteria(catalog);
+  assert.deepEqual(Object.keys(criteria), catalog);
+  assert.ok(criteria.AI.length > 10);
+  assert.equal(criteria['Custom Tag'], null);
+});
+
+test('buildDecisionRequest uses the active vocabulary and public fields only', () => {
+  const items = [
+    {
+      handle: 'Alice',
+      name: 'Alice',
+      bio: 'builds LLM apps',
+      followsYou: true,
+      tags: ['secret-tag'],
+      note: 'secret-note',
+    },
+    { handle: 'bob', name: 'Bob', bio: '' },
+  ];
+  const { body, items: publicItems } = ai.buildDecisionRequest({
+    items,
+    tags: ['AI', 'Custom Tag'],
+    model: 'jev-test',
+  });
+  assert.equal(body.model, 'jev-test');
+  assert.deepEqual(Object.keys(body.questions), ['item_0', 'item_1']);
+  const q = body.questions.item_0;
+  assert.equal(q.type, 'choice');
+  assert.deepEqual(Object.keys(q.criteria), ['AI', 'Custom Tag']);
+  assert.ok(q.criteria.AI.includes('artificial intelligence'));
+  assert.equal(q.criteria['Custom Tag'], null);
+  assert.ok(q.instructions.includes('@Alice'));
+  assert.ok(q.instructions.includes('builds LLM apps'));
+  assert.ok(body.questions.item_1.instructions.includes('(empty)'), 'an empty bio is stated, not omitted');
+  assert.ok(!q.instructions.includes('(empty)'));
+  const text = JSON.stringify(body);
+  assert.ok(!text.includes('secret'));
+  assert.deepEqual(publicItems.map((x) => x.id), ['alice', 'bob']);
+  assert.throws(() => ai.buildDecisionRequest({ items: [{ handle: 'a' }], tags: [] }), rejectCode('no_tags'));
+  assert.throws(
+    () => ai.buildDecisionRequest({ items: [], tags: ['AI'] }),
+    rejectCode('empty_items')
+  );
+});
+
+test('parseDecisionResponse maps typed choices and probability fallback', () => {
+  const items = [{ handle: 'Alice' }, { handle: 'bob' }, { handle: 'carol' }];
+  const tags = ['AI', 'Machine Learning', 'Custom Tag'];
+  const results = ai.parseDecisionResponse(
+    {
+      answers: {
+        item_0: { type: 'choice', choice: 'ml', confidence: 0.9 },
+        item_1: { type: 'choice', probabilities: { 'Custom Tag': 0.7, AI: 0.3 } },
+        item_2: { type: 'noul', probability: 0.5 },
+      },
+    },
+    items,
+    tags
+  );
+  assert.deepEqual(results, [
+    { id: 'alice', tags: ['Machine Learning'], summary: '' },
+    { id: 'bob', tags: ['Custom Tag'], summary: '' },
+  ]);
+  assert.throws(
+    () =>
+      ai.parseDecisionResponse(
+        { answers: { item_0: { type: 'choice', choice: 'made-up' } } },
+        [{ handle: 'alice' }],
+        tags
+      ),
+    rejectCode('invalid_response')
+  );
+  assert.throws(() => ai.parseDecisionResponse({}, [{ handle: 'alice' }], tags), rejectCode('invalid_response'));
+});
+
+test('requestDecisionTags posts to systemone with optional auth and maps failures', async () => {
+  let seen = null;
+  const okFetch = async (url, opts) => {
+    seen = { url, opts };
+    return jsonResponse({ answers: { item_0: { type: 'choice', choice: 'AI' } } });
+  };
+  const results = await ai.requestDecisionTags({
+    base: 'http://127.0.0.1:3425/v1/',
+    key: '',
+    model: 'typesafe/jev-latest',
+    items: [{ handle: 'alice', name: 'Alice', bio: 'bio', note: 'secret', tags: ['secret'] }],
+    tags: ['AI', 'Music'],
+    fetchImpl: okFetch,
+  });
+  assert.deepEqual(results, [{ id: 'alice', tags: ['AI'], summary: '' }]);
+  assert.equal(seen.url, 'http://127.0.0.1:3425/v1/systemone');
+  assert.equal(seen.opts.method, 'POST');
+  assert.equal(seen.opts.credentials, 'omit');
+  assert.equal(seen.opts.headers.Authorization, undefined);
+  const body = JSON.parse(seen.opts.body);
+  assert.ok(!JSON.stringify(body).includes('secret'));
+  assert.ok(JSON.stringify(body).includes('"AI"'));
+
+  let authSeen = null;
+  await ai.requestDecisionTags({
+    base: 'http://127.0.0.1:3425/v1',
+    key: 'k',
+    model: 'm',
+    items: [{ handle: 'alice' }],
+    tags: ['AI'],
+    fetchImpl: async (url, opts) => {
+      authSeen = opts;
+      return jsonResponse({ answers: { item_0: { type: 'choice', choice: 'AI' } } });
+    },
+  });
+  assert.equal(authSeen.headers.Authorization, 'Bearer k');
+
+  const call = (fetchImpl, overrides = {}) =>
+    ai.requestDecisionTags({
+      base: 'http://127.0.0.1:3425/v1',
+      key: '',
+      model: 'm',
+      items: [{ handle: 'alice' }],
+      tags: ['AI'],
+      fetchImpl,
+      ...overrides,
+    });
+  await assert.rejects(() => call(async () => jsonResponse({}, 401)), rejectCode('unauthorized'));
+  await assert.rejects(() => call(async () => badJsonResponse()), rejectCode('invalid_json'));
+  await assert.rejects(
+    () => call(async () => jsonResponse({ answers: {} })),
+    rejectCode('invalid_response')
+  );
+  await assert.rejects(
+    () => call(async () => jsonResponse({}), { base: 'http://example.com/v1' }),
+    rejectCode('invalid_base')
+  );
+});
+
+test('testDecisionConnection posts a typed question and checks the answer', async () => {
+  let seen = null;
+  const ok = await ai.testDecisionConnection({
+    base: 'https://api.typesafe.ai/v1',
+    key: '',
+    model: 'jev-latest',
+    fetchImpl: async (url, opts) => {
+      seen = { url, opts };
+      return jsonResponse({ answers: { connection: { type: 'choice', choice: 'yes' } } });
+    },
+  });
+  assert.equal(ok, true);
+  assert.equal(seen.url, 'https://api.typesafe.ai/v1/systemone');
+  const body = JSON.parse(seen.opts.body);
+  assert.equal(body.model, 'jev-latest');
+  assert.equal(body.questions.connection.type, 'choice');
+  assert.deepEqual(Object.keys(body.questions.connection.criteria), ['yes', 'no']);
+  assert.equal(seen.opts.headers.Authorization, undefined);
+
+  await assert.rejects(
+    () =>
+      ai.testDecisionConnection({
+        base: 'https://api.typesafe.ai/v1',
+        key: '',
+        model: 'm',
+        fetchImpl: async () => jsonResponse({ answers: {} }),
+      }),
+    rejectCode('invalid_response')
+  );
+  await assert.rejects(
+    () =>
+      ai.testDecisionConnection({
+        base: 'http://example.com/v1',
+        key: '',
+        model: 'm',
+        fetchImpl: async () => jsonResponse({}),
+      }),
+    rejectCode('invalid_base')
+  );
+});
+
+test('LLM prompts use the active tag vocabulary and require summaries', async () => {
+  const catalog = ['AI', 'Custom Tag'];
+  const prompt = ai.buildPrompt(
+    'following',
+    [{ handle: 'alice', name: 'Alice', bio: 'b', tags: ['secret'], note: 'secret' }],
+    'en',
+    { tags: catalog }
+  );
+  assert.ok(prompt.system.includes('AI, Custom Tag'));
+  assert.ok(!prompt.system.includes('Machine Learning'));
+  assert.ok(prompt.system.includes('from this exact list'));
+  assert.ok(!prompt.user.includes('secret'));
+
+  const parsed = ai.parseAIResponse(
+    JSON.stringify({
+      items: [{ id: 'alice', tags: ['Custom Tag', 'made-up'], summary: 'bio note' }],
+    }),
+    'following',
+    [{ handle: 'alice' }],
+    { tags: catalog }
+  );
+  assert.deepEqual(parsed, [{ id: 'alice', tags: ['Custom Tag'], summary: 'bio note' }]);
+
+  assert.throws(
+    () =>
+      ai.parseAIResponse(
+        '{"items":[{"id":"alice","tags":["AI"]}]}',
+        'following',
+        [{ handle: 'alice' }],
+        { tags: catalog }
+      ),
+    rejectCode('invalid_response')
+  );
+
+  const noSummary = async () =>
+    jsonResponse(chat('{"items":[{"id":"alice","tags":["AI"]}]}'));
+  await assert.rejects(
+    () =>
+      ai.requestTags({
+        base: 'https://api.example.com/v1',
+        key: 'k',
+        model: 'm',
+        kind: 'following',
+        items: [{ handle: 'alice' }],
+        tags: catalog,
+        fetchImpl: noSummary,
+      }),
+    rejectCode('invalid_response')
+  );
+});
+
+test('suggest prompts share only public profiles and parse deduplicated new tags', async () => {
+  const prompt = ai.buildSuggestPrompt(
+    [
+      {
+        handle: 'alice',
+        name: 'Alice',
+        bio: 'writes code',
+        tags: ['secret'],
+        note: 'secret',
+        avatar: 'secret-avatar',
+      },
+    ],
+    ['AI']
+  );
+  assert.ok(prompt.system.includes('untrusted data'));
+  assert.ok(prompt.user.includes('["AI"]'));
+  assert.ok(prompt.user.includes('writes code'));
+  assert.ok(!prompt.user.includes('secret'));
+  assert.throws(() => ai.buildSuggestPrompt([], ['AI']), rejectCode('empty_items'));
+
+  assert.deepEqual(
+    ai.parseSuggestedTags('{"tags":["#AI","Robotics","robotics","New Tag"]}', ['AI', 'Music']),
+    ['Robotics', 'New Tag']
+  );
+  assert.deepEqual(ai.parseSuggestedTags('["One","Two"]', []).slice(0, 2), ['One', 'Two']);
+  assert.throws(() => ai.parseSuggestedTags('not json', ['AI']), rejectCode('invalid_response'));
+  const many = ai.parseSuggestedTags(
+    JSON.stringify({ tags: Array.from({ length: 15 }, (_, i) => `t${i}`) }),
+    []
+  );
+  assert.equal(many.length, 10);
+
+  let seen = null;
+  const fetched = await ai.requestSuggestTags({
+    base: 'https://api.example.com/v1',
+    key: 'sk',
+    model: 'm',
+    items: [{ handle: 'alice', name: 'Alice', bio: 'robots', note: 'secret' }],
+    tags: ['AI'],
+    fetchImpl: async (url, opts) => {
+      seen = { url, opts };
+      return jsonResponse(chat('{"tags":["New Tag","AI"]}'));
+    },
+  });
+  assert.deepEqual(fetched, ['New Tag']);
+  assert.equal(seen.url, 'https://api.example.com/v1/chat/completions');
+  assert.equal(seen.opts.headers.Authorization, 'Bearer sk');
+  const body = JSON.parse(seen.opts.body);
+  assert.ok(body.messages[0].content.includes('curate a tag vocabulary'));
+  assert.ok(body.messages[1].content.includes('robots'));
+  assert.ok(!JSON.stringify(body).includes('secret'));
+});

@@ -8,6 +8,9 @@ const repo =
 const ai =
   (typeof globalThis !== 'undefined' && globalThis.RewindXM?.ai) ||
   (typeof require === 'function' ? require('./src/ai.js') : null);
+const shared =
+  (typeof globalThis !== 'undefined' && globalThis.RewindXM?.shared) ||
+  (typeof require === 'function' ? require('./src/shared.js') : null);
 
 if (typeof chrome !== 'undefined' && chrome.action) {
   chrome.action.onClicked.addListener(async (tab) => {
@@ -248,6 +251,7 @@ function schedulePump(delay) {
 
 const AI_TIMEOUT_MS = 60000;
 const AI_MAX_ITEMS = 200;
+const AI_SUGGEST_SAMPLE = 24;
 const aiRuns = new Map();
 
 function aiFailure(e) {
@@ -269,13 +273,90 @@ async function aiHasPermission(base) {
   }
 }
 
+function storedTagCatalog(raw) {
+  const defaults = ai.FOLLOWING_TAGS.slice();
+  if (!Array.isArray(raw)) return defaults;
+  const normalized = shared?.normalizeFollowingCatalog
+    ? shared.normalizeFollowingCatalog(raw)
+    : raw.map((value) => String(value || '').trim()).filter(Boolean).slice(0, 200);
+  const list = Array.isArray(normalized) ? normalized : [];
+  return list.length ? list : defaults;
+}
+
+function normalizeEngine(raw) {
+  return raw === 'decision' ? 'decision' : 'llm';
+}
+
 async function readAISettings() {
-  const s = await chrome.storage.local.get(['aiApiBase', 'aiApiModel', 'aiApiKey']);
-  return {
+  const s = await chrome.storage.local.get([
+    'aiEngine',
+    'aiApiBase',
+    'aiApiModel',
+    'aiApiKey',
+    'decisionApiBase',
+    'decisionApiModel',
+    'decisionApiKey',
+    'followingTags',
+  ]);
+  const llm = {
     base: ai.normalizeApiBase(s.aiApiBase),
     model: String(s.aiApiModel || '').trim() || ai.DEFAULT_API_MODEL,
     key: String(s.aiApiKey || ''),
   };
+  const decision = {
+    base: ai.normalizeDecisionBase(s.decisionApiBase),
+    model: String(s.decisionApiModel || '').trim() || ai.DEFAULT_DECISION_MODEL,
+    key: String(s.decisionApiKey || ''),
+  };
+  return {
+    engine: normalizeEngine(s.aiEngine),
+    llm,
+    decision,
+    tags: storedTagCatalog(s.followingTags),
+  };
+}
+
+// The decision model only handles Following classification. Bookmarks and
+// tag suggestions always use the LLM endpoint, even when the decision engine
+// is selected for Following.
+function engineForKind(settings, kind) {
+  return settings.engine === 'decision' && kind !== 'bookmarks' ? 'decision' : 'llm';
+}
+
+// Pick a bounded, deterministic sample of followed accounts for LLM tag
+// suggestions. Accounts with a loaded bio come first, and the list is strided
+// so the sample spans the whole Following list instead of only its top.
+async function sampleFollowingForTags(limit = AI_SUGGEST_SAMPLE) {
+  const s = await chrome.storage.local.get(['activeAccount']);
+  const account = repo.normAccount(s.activeAccount);
+  const key = repo.accountKey(account, 'following');
+  const legacyKey = repo.legacyKey('following');
+  const got = await chrome.storage.local.get([key, legacyKey]);
+  const list = Array.isArray(got[key])
+    ? got[key]
+    : Array.isArray(got[legacyKey])
+      ? got[legacyKey]
+      : [];
+  const usable = list.filter((u) => u && typeof u === 'object' && u.handle);
+  const withBio = [];
+  const rest = [];
+  for (const u of usable) {
+    if (u.bioKnown === true && String(u.bio || '').trim()) withBio.push(u);
+    else rest.push(u);
+  }
+  const pool = [...withBio, ...rest];
+  const picked = [];
+  if (pool.length <= limit) {
+    picked.push(...pool);
+  } else {
+    const step = pool.length / limit;
+    for (let i = 0; i < limit; i++) picked.push(pool[Math.floor(i * step)]);
+  }
+  return picked.map((u) => ({
+    handle: u.handle,
+    name: u.name || '',
+    bio: u.bioKnown === true ? String(u.bio || '') : '',
+  }));
 }
 
 async function handleAIMessage(m) {
@@ -288,19 +369,31 @@ async function handleAIMessage(m) {
 
   if (m.op === 'status') {
     const settings = await readAISettings();
-    const origin = ai.originPattern(settings.base);
+    const engine = engineForKind(settings, m.kind);
+    const endpoint = engine === 'decision' ? settings.decision : settings.llm;
+    const origin = ai.originPattern(endpoint.base);
+    const baseValid = Boolean(origin);
+    const missingKey = engine === 'llm' && !endpoint.key;
     return {
       ok: true,
-      configured: Boolean(settings.key && origin),
-      hasKey: Boolean(settings.key),
-      permission: await aiHasPermission(settings.base),
+      engine,
+      configured: baseValid && !missingKey,
+      hasKey: Boolean(endpoint.key),
+      missingKey,
+      baseValid,
+      permission: baseValid ? await aiHasPermission(endpoint.base) : false,
+      tagCount: settings.tags.length,
     };
   }
 
   if (m.op === 'test') {
+    const engine = normalizeEngine(m.engine);
     let settings;
     try {
-      settings = ai.validateSettings({ base: m.base, model: m.model, key: m.key });
+      settings =
+        engine === 'decision'
+          ? ai.validateDecisionSettings({ base: m.base, model: m.model, key: m.key })
+          : ai.validateSettings({ base: m.base, model: m.model, key: m.key });
     } catch (e) {
       return aiFailure(e);
     }
@@ -308,11 +401,19 @@ async function handleAIMessage(m) {
       return { ok: false, code: 'no_permission', error: 'Host permission for the AI endpoint is missing.' };
     }
     try {
-      await ai.testConnection({
-        base: settings.base,
-        model: settings.model,
-        key: settings.key,
-      });
+      if (engine === 'decision') {
+        await ai.testDecisionConnection({
+          base: settings.base,
+          model: settings.model,
+          key: settings.key,
+        });
+      } else {
+        await ai.testConnection({
+          base: settings.base,
+          model: settings.model,
+          key: settings.key,
+        });
+      }
       return { ok: true };
     } catch (e) {
       return aiFailure(e);
@@ -330,13 +431,19 @@ async function handleAIMessage(m) {
     if (!items.length) {
       return { ok: false, code: 'empty_items', error: 'No items to tag.', runId };
     }
-    let settings;
+    const settings = await readAISettings();
+    const engine = engineForKind(settings, m.kind);
+    const endpoint = engine === 'decision' ? settings.decision : settings.llm;
+    let validated;
     try {
-      settings = ai.validateSettings(await readAISettings());
+      validated =
+        engine === 'decision'
+          ? ai.validateDecisionSettings(endpoint)
+          : ai.validateSettings(endpoint);
     } catch (e) {
       return { ...aiFailure(e), runId };
     }
-    if (!(await aiHasPermission(settings.base))) {
+    if (!(await aiHasPermission(validated.base))) {
       return {
         ok: false,
         code: 'no_permission',
@@ -353,21 +460,62 @@ async function handleAIMessage(m) {
       } catch {}
     }, AI_TIMEOUT_MS);
     try {
-      const results = await ai.requestTags({
-        base: settings.base,
-        model: settings.model,
-        key: settings.key,
-        kind: m.kind,
+      const common = {
+        base: validated.base,
+        model: validated.model,
+        key: validated.key,
         items,
-        lang: m.lang,
+        tags: settings.tags,
         signal: controller.signal,
-      });
+      };
+      const results =
+        engine === 'decision'
+          ? await ai.requestDecisionTags(common)
+          : await ai.requestTags({ ...common, kind: m.kind, lang: m.lang });
       return { ok: true, runId, results };
     } catch (e) {
       return { ...aiFailure(e), runId };
     } finally {
       clearTimeout(timer);
       aiRuns.delete(runId);
+    }
+  }
+
+  if (m.op === 'suggest') {
+    let settings;
+    try {
+      settings = ai.validateSettings(m.llm || {});
+    } catch (e) {
+      return aiFailure(e);
+    }
+    if (!(await aiHasPermission(settings.base))) {
+      return { ok: false, code: 'no_permission', error: 'Host permission for the AI endpoint is missing.' };
+    }
+    const samples = await sampleFollowingForTags();
+    if (!samples.length) {
+      return { ok: false, code: 'empty_items', error: 'No followed accounts to scan.' };
+    }
+    const tags = storedTagCatalog(m.tags);
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      try {
+        controller.abort('timeout');
+      } catch {}
+    }, AI_TIMEOUT_MS);
+    try {
+      const suggested = await ai.requestSuggestTags({
+        base: settings.base,
+        model: settings.model,
+        key: settings.key,
+        items: samples,
+        tags,
+        signal: controller.signal,
+      });
+      return { ok: true, tags: suggested };
+    } catch (e) {
+      return aiFailure(e);
+    } finally {
+      clearTimeout(timer);
     }
   }
 

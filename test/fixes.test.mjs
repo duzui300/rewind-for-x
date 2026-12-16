@@ -175,3 +175,23 @@ test('shared.followingHandle rejects reserved and non-following routes', () => {
   assert.equal(shared.followingHandle('/settings/following'), '');
   assert.equal(shared.followingHandle('/alice/status/1'), '');
 });
+
+test('following AI clearing round-trips through store events and repo ops', () => {
+  const events = [];
+  const s = storeMod.createStore({ onChange: (e) => events.push(e) });
+  s.upsertFollowing({ handle: 'Bob', name: 'Bob', bio: 'bio', tags: ['friend'] }, 1);
+  assert.equal(s.setFollowingAI('bob', { tags: ['AI'], summary: '', at: 5 }), true);
+  events.length = 0;
+  assert.equal(s.clearFollowingAI('bob'), true);
+  assert.equal(s.following.get('bob').ai, undefined);
+  assert.deepEqual(events[0], { collection: 'following', op: 'clearAI', id: 'bob' });
+
+  let list = [
+    { handle: 'bob', ai: { tags: ['AI'], summary: '', at: 5 }, tags: ['friend'] },
+    { handle: 'alice', ai: { tags: ['Music'], summary: 'x', at: 2 } },
+  ];
+  list = repo.applyOps(list, 'following', events);
+  assert.equal(list[0].ai, undefined);
+  assert.deepEqual(list[0].tags, ['friend']);
+  assert.deepEqual(list[1].ai, { tags: ['Music'], summary: 'x', at: 2 });
+});

@@ -394,6 +394,17 @@
       return true;
     }
 
+    function clearFollowingAI(handle) {
+      const k = keyOfHandle(handle);
+      const prev = following.get(k);
+      if (!prev || !prev.ai) return false;
+      const next = { ...prev };
+      delete next.ai;
+      following.set(k, next);
+      emit('following', 'clearAI', { id: k });
+      return true;
+    }
+
     function sortedFollowing() {
       return [...following.values()].sort((a, b) => {
         const diff = (b.syncedAt || 0) - (a.syncedAt || 0);
@@ -546,6 +557,7 @@
       removeFollowing,
       setFollowingMeta,
       setFollowingAI,
+      clearFollowingAI,
       sortedFollowing,
       touchSeenInHome,
       allTags,

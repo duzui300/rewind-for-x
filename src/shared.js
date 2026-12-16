@@ -41,8 +41,8 @@
     ];
   }
 
-  // Fixed vocabulary for AI tags on followed accounts. Keeping the model to a
-  // closed list keeps the following tag bar small enough to filter with.
+  // Default vocabulary for AI tags on followed accounts. Users can edit the
+  // active list; this list seeds it and is restored by the reset button.
   const FOLLOWING_TAGS = Object.freeze([
     'AI',
     'Machine Learning',
@@ -77,8 +77,48 @@
     'Personal',
   ]);
 
+  const MAX_FOLLOWING_TAGS = 200;
+  const MAX_FOLLOWING_TAG_LEN = 24;
+
+  // Short descriptions guide the decision model's choice criteria for the
+  // default tags. Custom tags use their name alone.
+  const FOLLOWING_TAG_CRITERIA = {
+    AI: 'Works on or writes about artificial intelligence, LLMs, agents, or AI products.',
+    'Machine Learning': 'Works on machine learning, deep learning, models, data science, or ML engineering.',
+    Research: 'Does research, publishes papers, or works in a research lab or R&D group.',
+    Science: 'Focuses on natural science, physics, mathematics, neuroscience, or other scientific fields.',
+    Robotics: 'Works on robots, robotic systems, or embodied AI.',
+    Software: 'Builds software, programs, or writes about coding, developer tools, or engineering.',
+    'Open Source': 'Builds or maintains open-source software or communities.',
+    Technology: 'Covers technology products, platforms, cloud computing, or the tech industry.',
+    Data: 'Works with data, analytics, databases, or data science.',
+    Academia: 'Works at a university as a professor, researcher, or student researcher.',
+    Education: 'Teaches, writes educational content, or shares learning resources.',
+    Art: 'Creates or shares visual art, illustration, design, or creative work.',
+    Illustration: 'Draws or posts illustrations, paintings, drawings, or character art.',
+    Design: 'Focuses on design, UX, UI, or product design.',
+    Music: 'Makes music, plays in a band, sings, composes, or writes about music.',
+    Anime: 'Posts about anime, manga, doujin, or Japanese pop culture.',
+    Gaming: 'Covers or makes video games, VR, or gaming culture.',
+    VTuber: 'Is a VTuber or works on virtual streamers.',
+    Books: 'Writes, reads, reviews, or talks about books and literature.',
+    Writing: 'Writes essays, newsletters, stories, translation, or other text.',
+    Media: 'Works in media, journalism, news, podcasts, film, or streaming.',
+    Business: 'Works in business, startups, entrepreneurship, leadership, or products.',
+    Company: 'Is an official account for a company, brand, organization, or lab.',
+    Politics: 'Covers or works in politics, government, diplomacy, or public policy.',
+    Activism: 'Works on activism, advocacy, social justice, or human rights.',
+    LGBTQ: 'Focuses on LGBTQ identity, community, or culture.',
+    R18: 'Posts adult or NSFW content.',
+    Japan: 'Is based in Japan or posts primarily about Japan and Japanese culture.',
+    China: 'Is based in China or posts primarily about China and Chinese culture.',
+    Korea: 'Is based in Korea or posts primarily about Korea and Korean culture.',
+    Personal: 'Is a personal, individual, fan, or non-official account.',
+  };
+
   // Aliases cover plural forms, spelling variants, and the free-form tags
-  // older AI runs produced. The first spelling wins, so keep the lists unique.
+  // older AI runs produced. Aliases apply only while their default tag is in
+  // the active catalog, and never override an active custom tag.
   const FOLLOWING_TAG_ALIASES = {
     ai: [
       'ai', 'artificial intelligence', 'generative ai', 'genai', 'llm', 'llms',
@@ -158,28 +198,19 @@
     ],
   };
 
-  const FOLLOWING_TAG_INDEX = new Map(
-    FOLLOWING_TAGS.map((tag) => [tag.toLowerCase(), tag])
-  );
-  for (const [tag, aliases] of Object.entries(FOLLOWING_TAG_ALIASES)) {
-    const canonical = FOLLOWING_TAG_INDEX.get(tag);
-    if (!canonical) continue;
-    for (const alias of aliases) FOLLOWING_TAG_INDEX.set(alias, canonical);
-  }
-
-  function canonicalFollowingTag(value) {
-    const s = String(value == null ? '' : value)
+  function cleanFollowingTag(value) {
+    return String(value == null ? '' : value)
       .replace(/<[^>]*>/g, ' ')
       .replace(/[\u0000-\u001f\u007f]/g, ' ')
       .trim()
       .replace(/^[#＃]+/, '')
       .replace(/\s+/g, ' ')
       .trim()
-      .toLowerCase();
-    return s ? FOLLOWING_TAG_INDEX.get(s) || '' : '';
+      .slice(0, MAX_FOLLOWING_TAG_LEN)
+      .trim();
   }
 
-  function canonicalFollowingTags(raw) {
+  function normalizeFollowingCatalog(raw) {
     const list = Array.isArray(raw)
       ? raw
       : typeof raw === 'string'
@@ -188,7 +219,49 @@
     const out = [];
     const seen = new Set();
     for (const value of list) {
-      const tag = canonicalFollowingTag(value);
+      const tag = cleanFollowingTag(value);
+      if (!tag) continue;
+      const key = tag.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(tag);
+      if (out.length >= MAX_FOLLOWING_TAGS) break;
+    }
+    return out;
+  }
+
+  function buildFollowingTagIndex(catalog = FOLLOWING_TAGS) {
+    const active = normalizeFollowingCatalog(catalog);
+    const index = new Map();
+    for (const tag of active) index.set(tag.toLowerCase(), tag);
+    for (const tag of active) {
+      const aliases = FOLLOWING_TAG_ALIASES[tag.toLowerCase()];
+      if (!aliases) continue;
+      for (const alias of aliases) {
+        if (!index.has(alias)) index.set(alias, tag);
+      }
+    }
+    return index;
+  }
+
+  function canonicalFollowingTag(value, catalog = FOLLOWING_TAGS) {
+    const s = cleanFollowingTag(value).toLowerCase();
+    if (!s) return '';
+    return buildFollowingTagIndex(catalog).get(s) || '';
+  }
+
+  function canonicalFollowingTags(raw, catalog = FOLLOWING_TAGS) {
+    const index = buildFollowingTagIndex(catalog);
+    const list = Array.isArray(raw)
+      ? raw
+      : typeof raw === 'string'
+        ? raw.split(/[,，;；\n]+/)
+        : [];
+    const out = [];
+    const seen = new Set();
+    for (const value of list) {
+      const s = cleanFollowingTag(value).toLowerCase();
+      const tag = s ? index.get(s) || '' : '';
       if (!tag) continue;
       const key = tag.toLowerCase();
       if (seen.has(key)) continue;
@@ -197,6 +270,14 @@
       if (out.length >= 4) break;
     }
     return out;
+  }
+
+  function followingTagCriteria(catalog = FOLLOWING_TAGS) {
+    const criteria = {};
+    for (const tag of normalizeFollowingCatalog(catalog)) {
+      criteria[tag] = FOLLOWING_TAG_CRITERIA[tag] || null;
+    }
+    return criteria;
   }
 
   function formatIsoDate(tsOrIso) {
@@ -296,8 +377,12 @@
     routeKind,
     parseTags,
     FOLLOWING_TAGS,
+    MAX_FOLLOWING_TAGS,
+    MAX_FOLLOWING_TAG_LEN,
+    normalizeFollowingCatalog,
     canonicalFollowingTag,
     canonicalFollowingTags,
+    followingTagCriteria,
     formatIsoDate,
     escapeMarkdown,
     escapeMarkdownCell,

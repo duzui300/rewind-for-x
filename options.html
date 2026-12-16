@@ -15,21 +15,74 @@
     </header>
 
     <form id="ai-form" autocomplete="off">
-      <label class="field" for="base">
-        <span id="base-label" class="label"></span>
-        <input id="base" name="base" type="url" inputmode="url" spellcheck="false" autocomplete="off">
+      <label class="field" for="engine">
+        <span id="engine-label" class="label"></span>
+        <select id="engine" name="engine">
+          <option id="engine-llm" value="llm"></option>
+          <option id="engine-decision" value="decision"></option>
+        </select>
+        <span id="engine-hint" class="hint"></span>
       </label>
 
-      <label class="field" for="model">
-        <span id="model-label" class="label"></span>
-        <input id="model" name="model" type="text" spellcheck="false" autocomplete="off">
-      </label>
+      <section class="group" aria-labelledby="llm-title">
+        <h2 id="llm-title" class="group-title"></h2>
+        <p id="llm-hint" class="hint"></p>
 
-      <label class="field" for="key">
-        <span id="key-label" class="label"></span>
-        <input id="key" name="key" type="password" spellcheck="false" autocomplete="off">
-        <span id="key-hint" class="hint"></span>
-      </label>
+        <label class="field" for="base">
+          <span id="base-label" class="label"></span>
+          <input id="base" name="base" type="url" inputmode="url" spellcheck="false" autocomplete="off">
+        </label>
+
+        <label class="field" for="model">
+          <span id="model-label" class="label"></span>
+          <input id="model" name="model" type="text" spellcheck="false" autocomplete="off">
+        </label>
+
+        <label class="field" for="key">
+          <span id="key-label" class="label"></span>
+          <input id="key" name="key" type="password" spellcheck="false" autocomplete="off">
+          <span id="key-hint" class="hint"></span>
+        </label>
+      </section>
+
+      <section class="group" aria-labelledby="decision-title">
+        <h2 id="decision-title" class="group-title"></h2>
+        <p id="decision-hint" class="hint"></p>
+
+        <label class="field" for="decision-base">
+          <span id="decision-base-label" class="label"></span>
+          <input id="decision-base" name="decision-base" type="url" inputmode="url" spellcheck="false" autocomplete="off">
+        </label>
+
+        <label class="field" for="decision-model">
+          <span id="decision-model-label" class="label"></span>
+          <input id="decision-model" name="decision-model" type="text" spellcheck="false" autocomplete="off">
+        </label>
+
+        <label class="field" for="decision-key">
+          <span id="decision-key-label" class="label"></span>
+          <input id="decision-key" name="decision-key" type="password" spellcheck="false" autocomplete="off">
+          <span id="decision-key-hint" class="hint"></span>
+        </label>
+      </section>
+
+      <section class="group" aria-labelledby="tags-title">
+        <div class="group-head">
+          <h2 id="tags-title" class="group-title"></h2>
+          <span id="tag-count" class="tag-count"></span>
+        </div>
+        <p id="tags-hint" class="hint"></p>
+        <div id="tag-list" class="tag-list" role="list"></div>
+        <div class="tag-add">
+          <input id="tag-input" type="text" spellcheck="false" autocomplete="off" maxlength="24">
+          <button id="tag-add" class="btn" type="button"></button>
+        </div>
+        <p id="tags-status" class="status" role="status" aria-live="polite"></p>
+        <div class="actions">
+          <button id="tag-suggest" class="btn" type="button"></button>
+          <button id="tags-reset" class="btn" type="button"></button>
+        </div>
+      </section>
 
       <div class="actions">
         <button id="save" class="btn primary" type="button"></button>

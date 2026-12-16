@@ -18,6 +18,8 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head>
 
 let request = null;
 let requests = 0;
+const chatRequests = [];
+const decisionRequests = [];
 const server = http.createServer((req, res) => {
   let raw = '';
   req.on('data', (chunk) => (raw += chunk));
@@ -26,21 +28,52 @@ const server = http.createServer((req, res) => {
     try {
       body = JSON.parse(raw || '{}');
     } catch {}
-    request = { url: req.url, headers: req.headers, body };
     requests++;
+    if (req.url === '/v1/systemone') {
+      decisionRequests.push({ url: req.url, headers: req.headers, body });
+      const answers = {};
+      const questions = body.questions && typeof body.questions === 'object' ? body.questions : {};
+      for (const [name, q] of Object.entries(questions)) {
+        const keys = Object.keys(q?.criteria || {});
+        let choice = '';
+        if (keys.includes('yes') && keys.includes('no')) choice = 'yes';
+        else if (keys.includes('Custom Study')) choice = 'Custom Study';
+        else choice = keys.includes('AI') ? 'AI' : keys[0] || '';
+        answers[name] = {
+          type: 'choice',
+          choice,
+          confidence: 1,
+          probabilities: choice ? { [choice]: 1 } : {},
+        };
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ model: body.model, answers }));
+      return;
+    }
+    const record = { url: req.url, headers: req.headers, body };
+    request = record;
+    chatRequests.push(record);
     const user = (body.messages || []).find((m) => m.role === 'user')?.content || '';
-    const itemsText = user.slice(user.indexOf('['));
-    let items = [];
-    try {
-      items = JSON.parse(itemsText);
-    } catch {}
-    const content = JSON.stringify({
-      items: items.map((it) => ({
-        id: it.id,
-        tags: ['AI', 'topic'],
-        summary: `AI summary for ${it.handle || it.id}`,
-      })),
-    });
+    const system = (body.messages || []).find((m) => m.role === 'system')?.content || '';
+    let content;
+    if (system.includes('curate a tag vocabulary')) {
+      content = JSON.stringify({
+        tags: ['Astrobiology', 'Brand New Tag', 'AI', 'Custom Study'],
+      });
+    } else {
+      const itemsText = user.slice(user.indexOf('['));
+      let items = [];
+      try {
+        items = JSON.parse(itemsText);
+      } catch {}
+      content = JSON.stringify({
+        items: items.map((it) => ({
+          id: it.id,
+          tags: ['AI', 'topic'],
+          summary: `AI summary for ${it.handle || it.id}`,
+        })),
+      });
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ message: { content } }] }));
   });
@@ -160,6 +193,12 @@ try {
   await optionsPage.waitForFunction(() => document.getElementById('perm')?.textContent.trim());
   assert.match(await optionsPage.locator('#perm').textContent(), /allowed/i);
   assert.ok((await optionsPage.locator('#privacy').textContent()).includes('post ID'));
+  assert.equal(await optionsPage.locator('#engine').inputValue(), 'llm');
+  assert.equal(await optionsPage.locator('#decision-base').inputValue(), 'https://api.typesafe.ai/v1');
+  assert.equal(await optionsPage.locator('#decision-model').inputValue(), 'jev-latest');
+  assert.equal(await optionsPage.locator('#decision-key').inputValue(), '');
+  assert.equal(await optionsPage.locator('#tag-list .tag-item').count(), 31);
+  assert.match(await optionsPage.locator('#tag-count').textContent(), /31 \/ 200/);
 
   await page.bringToFront();
   await page.locator('#x-rewind .tab[data-tab="following"]').click();
@@ -207,9 +246,139 @@ try {
   assert.deepEqual(savedFollowing.tags, ['friend']);
   assert.equal(savedFollowing.note, 'following private');
 
+  await optionsPage.bringToFront();
+  await optionsPage.locator('#tag-input').fill('Custom Study');
+  await optionsPage.locator('#tag-add').click();
+  await optionsPage.locator('#tag-list .tag-name', { hasText: 'Custom Study' }).waitFor();
+  assert.match(await optionsPage.locator('#tag-count').textContent(), /32 \/ 200/);
+
+  await optionsPage.locator('#tag-input').fill('custom study');
+  await optionsPage.locator('#tag-add').click();
+  await optionsPage.locator('#tags-status', { hasText: 'already' }).waitFor();
+
+  await optionsPage.locator('#tag-list button[data-tag="Music"]').click();
+  assert.match(await optionsPage.locator('#tag-count').textContent(), /31 \/ 200/);
+  assert.equal(await optionsPage.locator('#tag-list .tag-name', { hasText: /^Music$/ }).count(), 0);
+
+  const chatBeforeSuggest = chatRequests.length;
+  await optionsPage.locator('#tag-suggest').click();
+  await optionsPage.locator('#tags-status', { hasText: 'Added suggested tags' }).waitFor();
+  await waitFor(() => chatRequests.length > chatBeforeSuggest);
+  assert.equal(await optionsPage.locator('#tag-list .tag-name', { hasText: 'Astrobiology' }).count(), 1);
+  assert.equal(await optionsPage.locator('#tag-list .tag-name', { hasText: 'Brand New Tag' }).count(), 1);
+  assert.match(await optionsPage.locator('#tag-count').textContent(), /33 \/ 200/);
+  const suggestReq = chatRequests[chatRequests.length - 1];
+  assert.equal(suggestReq.headers.authorization, 'Bearer sk-test');
+  const suggestSystem = suggestReq.body.messages.find((m) => m.role === 'system').content;
+  const suggestUser = suggestReq.body.messages.find((m) => m.role === 'user').content;
+  assert.ok(suggestSystem.includes('curate a tag vocabulary'));
+  assert.ok(suggestUser.includes('Custom Study'));
+  assert.ok(suggestUser.includes('"bio":"builds databases"'));
+  assert.ok(!suggestUser.includes('following private'));
+  assert.ok(!suggestUser.includes('"friend"'));
+
+  await optionsPage.locator('#engine').selectOption('decision');
+  await optionsPage.locator('#decision-base').fill(`http://127.0.0.1:${port}/v1`);
+  await optionsPage.locator('#decision-model').fill('typesafe/jev-latest');
+  await optionsPage.locator('#save').click();
+  await optionsPage.locator('#status', { hasText: 'Saved.' }).waitFor();
+  const storedOpts = await sw.evaluate(() =>
+    chrome.storage.local.get([
+      'aiEngine',
+      'aiApiBase',
+      'aiApiModel',
+      'aiApiKey',
+      'decisionApiBase',
+      'decisionApiModel',
+      'decisionApiKey',
+      'followingTags',
+    ])
+  );
+  assert.equal(storedOpts.aiEngine, 'decision');
+  assert.equal(storedOpts.aiApiBase, `http://127.0.0.1:${port}/v1`);
+  assert.equal(storedOpts.aiApiModel, 'test-model');
+  assert.equal(storedOpts.aiApiKey, 'sk-test');
+  assert.equal(storedOpts.decisionApiBase, `http://127.0.0.1:${port}/v1`);
+  assert.equal(storedOpts.decisionApiModel, 'typesafe/jev-latest');
+  assert.equal(storedOpts.decisionApiKey, '');
+  assert.ok(storedOpts.followingTags.includes('Astrobiology'));
+  assert.ok(storedOpts.followingTags.includes('Brand New Tag'));
+  assert.ok(storedOpts.followingTags.includes('Custom Study'));
+  assert.ok(!storedOpts.followingTags.includes('Music'));
+
+  const decisionBefore = decisionRequests.length;
+  await optionsPage.locator('#test').click();
+  await optionsPage.locator('#status', { hasText: 'Connection works.' }).waitFor();
+  assert.equal(decisionRequests.length, decisionBefore + 1);
+  const decisionTest = decisionRequests[decisionRequests.length - 1];
+  assert.equal(decisionTest.url, '/v1/systemone');
+  assert.equal(decisionTest.headers.authorization, undefined);
+  assert.equal(decisionTest.body.model, 'typesafe/jev-latest');
+  assert.equal(decisionTest.body.questions.connection.type, 'choice');
+  assert.deepEqual(Object.keys(decisionTest.body.questions.connection.criteria), ['yes', 'no']);
+
+  await page.bringToFront();
+  await page.waitForTimeout(400);
+  const followDecisionStart = decisionRequests.length;
+  await page.locator('#x-rewind [data-act="ai-tags"]').click();
+  await waitFor(async () => {
+    const list = await storedFollowing();
+    return list[0]?.ai?.tags?.length === 1 && list[0].ai.tags[0] === 'Custom Study';
+  });
+  assert.equal(decisionRequests.length, followDecisionStart + 1);
+  const decideReq = decisionRequests[decisionRequests.length - 1];
+  assert.equal(decideReq.url, '/v1/systemone');
+  assert.equal(decideReq.headers.authorization, undefined);
+  const decideQ = decideReq.body.questions.item_0;
+  assert.equal(decideQ.type, 'choice');
+  assert.ok(decideQ.instructions.includes('@bob'));
+  assert.ok(decideQ.instructions.includes('builds databases'));
+  assert.ok(Object.keys(decideQ.criteria).includes('Custom Study'));
+  assert.ok(Object.keys(decideQ.criteria).includes('Astrobiology'));
+  assert.ok(!Object.keys(decideQ.criteria).includes('Music'));
+  const decideText = JSON.stringify(decideReq.body);
+  assert.ok(!decideText.includes('following private'));
+  assert.ok(!decideText.includes('"friend"'));
+  assert.ok(!decideText.includes('followsYou'));
+  const decided = (await storedFollowing())[0];
+  assert.deepEqual(decided.ai.tags, ['Custom Study']);
+  assert.equal(decided.ai.summary, '');
+  assert.deepEqual(decided.tags, ['friend']);
+  assert.equal(decided.note, 'following private');
+
+  await page.locator('#x-rewind .tab[data-tab="bookmarks"]').click();
+  await page.locator('#x-rewind [data-act="ai-tags"]').waitFor();
+  await waitFor(() => page.locator('#x-rewind [data-act="ai-tags"]').isEnabled());
+  const bookmarkChatStart = chatRequests.length;
+  const bookmarkDecisionStart = decisionRequests.length;
+  await page.locator('#x-rewind [data-act="ai-tags"]').click();
+  await waitFor(() => chatRequests.length > bookmarkChatStart);
+  await page.locator('#x-rewind .status-banner.ok', { hasText: 'AI tags added' }).waitFor();
+  assert.equal(decisionRequests.length, bookmarkDecisionStart);
+  const bookmarkChat = chatRequests[chatRequests.length - 1];
+  assert.equal(bookmarkChat.url, '/v1/chat/completions');
+  assert.equal(bookmarkChat.headers.authorization, 'Bearer sk-test');
+  assert.equal(bookmarkChat.body.model, 'test-model');
+  const bookmarkSystem = bookmarkChat.body.messages.find((m) => m.role === 'system').content;
+  assert.ok(bookmarkSystem.includes('posts the user bookmarked'));
+  const bookmarksAfter = await storedBookmarks();
+  assert.deepEqual(bookmarksAfter[0].ai.tags, ['AI', 'topic']);
+  assert.equal(bookmarksAfter[0].ai.summary, 'AI summary for alice');
+
+  await optionsPage.bringToFront();
+  await optionsPage.locator('#tag-list button[data-tag="Custom Study"]').click();
+  assert.match(await optionsPage.locator('#tag-count').textContent(), /32 \/ 200/);
+  await optionsPage.locator('#save').click();
+  await optionsPage.locator('#status', { hasText: 'Saved.' }).waitFor();
+  await waitFor(async () => {
+    const list = await storedFollowing();
+    return Boolean(list[0]) && list[0].ai === undefined;
+  });
+
   assert.deepEqual(errors, []);
+  console.log('ok  custom tag vocabulary, LLM tag suggestions, and decision model flow work end to end');
   console.log('ok  opt-in AI tags use only public fields, persist, render, and load in settings');
-  console.log('ok  AI Tags blocks on unknown bios and follows the fixed 31-tag vocabulary');
+  console.log('ok  AI Tags blocks on unknown bios and follows the editable tag vocabulary and required LLM summaries');
 } finally {
   await ctx.close();
   server.close();

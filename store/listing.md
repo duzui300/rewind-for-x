@@ -25,7 +25,7 @@ Three tabs, one drawer:
 • Rewind. Once half of a Home post has been on screen, RewindXM keeps its author, text, images, quoted post, reposter, link and the time you saw it. Ads are skipped. The newest 3,000 posts are kept; older ones are removed first.
 • Bookmarks. Open X Bookmarks once, then use Auto-Sync to page through your saved posts. Bookmarks are kept separately from the Home history and are never evicted. Add tags and notes, filter by media type, tag or note, and export the current list as JSON or Markdown.
 • Following. Open your own Following page once to build a local list of the accounts you follow and to calibrate Auto-Sync. See who follows you back, when each account last appeared on your Home timeline, and filter for accounts you have not seen in 30 days. Add tags and notes and export the list as JSON or Markdown.
-• AI tags (optional). Connect an OpenAI-compatible endpoint in AI settings, then click AI Tags. The extension sends only the public fields of the items you chose, stores tags and a one-line summary locally, and marks them in the drawer. AI results never follow, unfollow, bookmark or post for you; batch actions still need your confirmation.
+• AI tags (optional). In AI settings, choose an LLM endpoint or a TypeSafe Jev decision model endpoint (remote or local), edit the Following tag vocabulary, and optionally use the LLM to suggest tags from followed accounts. Click AI Tags to send only the public fields of the items you chose; LLM results include a one-line summary, while decision model results choose one tag per Following account without a note. Tags and summaries stay local and are marked in the drawer. AI results never follow, unfollow, bookmark or post for you; batch actions still need your confirmation.
 
 Search across all three tabs by author, handle, text, bio, tag or note. Turn on Search text in images to find posts and bookmarks by the words inside their images. Recognition runs on your device; the first time, the recognition data is downloaded from jsDelivr and kept locally.
 
@@ -33,7 +33,7 @@ Cleanup is deliberate. Unbookmark and unfollow actions need a second click to co
 
 Your X account only: the extension reads the current X account ID and keeps a separate local list for each account. Another user's Following page is not imported. The extension makes requests to X only when you start Auto-Sync or confirm an unbookmark or unfollow.
 
-Private by design: posts, bookmarks, following data, tags, notes, sync cursors and OCR text are stored only in your browser's local extension storage on this device. Nothing is sent to the developer. AI tagging is off by default; when you use it, selected public text goes only to the endpoint you configure. No analytics, ads, tracking or extension sign-up. Clear any tab with two clicks; removing the extension deletes its local data.
+Private by design: posts, bookmarks, following data, tags, notes, sync cursors, AI settings and tag vocabulary, and OCR text are stored only in your browser's local extension storage on this device. Nothing is sent to the developer. AI tagging and tag suggestions are off by default; when you use them, selected public text (and your current tag list for suggestions) goes only to the endpoint you configure. No analytics, ads, tracking or extension sign-up. Clear any tab with two clicks; removing the extension deletes its local data.
 
 Requires Chrome 116 or newer. RewindXM is an independent project, not affiliated with, endorsed by, or sponsored by X Corp.
 ```
@@ -48,7 +48,7 @@ RewindXM 把你在 X 首页看到过的推文、X 书签和你关注的人放在
 • 回看：首页推文露出一半以上后，RewindXM 会记下作者、正文、图片、引用推文、转帖人、链接和看到的时间。广告会跳过。最多保留最近 3000 条，更早的会先删除。
 • 书签：先打开一次 X 书签页，再用“自动同步”分页拉取已保存的推文。书签与首页历史分开保存，永不自动淘汰。可以加标签和备注，按媒体类型、标签或备注筛选，并把当前列表导出为 JSON 或 Markdown。
 • 关注：先打开一次你自己的关注页，建立本机关注列表并校准“自动同步”。查看谁回关了你、每个账号最近一次出现在你首页的时间，并筛选 30 天没在首页见过的账号。可以加标签和备注，并导出为 JSON 或 Markdown。
-• AI 标签（可选）：在 AI 设置里连接一个兼容 OpenAI 的接口，然后点击“AI 标签”。扩展只发送你所选项目的公开字段，在本机保存标签和一行摘要，并在抽屉里标出。AI 结果不会代你关注、取关、收藏或发帖；批量操作仍需你确认。
+• AI 标签（可选）：在 AI 设置里选择 LLM 接口或 TypeSafe Jev 决策模型接口（支持远程或本地），编辑关注标签词表，也可以让 LLM 扫描已关注账号并建议标签。点击“AI 标签”时只发送你所选项目的公开字段；LLM 结果必须包含一行摘要，决策模型则为每个关注账号选择一个标签、不返回备注。标签和摘要保存在本机，并在抽屉里标出。AI 结果不会代你关注、取关、收藏或发帖；批量操作仍需你确认。
 
 三个标签都支持按作者、@用户名、正文、简介、标签或备注搜索。打开“搜索图中文字”后，还能按图片里的文字找到推文和书签。识别在本机完成；第一次会从 jsDelivr 下载识别数据并保存在本机。
 
@@ -56,7 +56,7 @@ RewindXM 把你在 X 首页看到过的推文、X 书签和你关注的人放在
 
 只处理你的 X 账号：扩展读取当前 X 账号 ID，并为每个账号分开保存本机列表。不会导入别人的关注页。只有你启动“自动同步”，或确认取消书签/取关时，扩展才会向 X 发送请求。
 
-隐私优先：推文、书签、关注数据、标签、备注、同步游标和 OCR 文字只保存在本机浏览器的扩展存储里，不会发送给开发者。AI 标签默认关闭；使用时，所选的公开文字只会发送给你配置的接口。没有统计、广告、追踪，也不需要注册扩展账号。任意标签点两次即可清空；卸载扩展会删除全部本机数据。
+隐私优先：推文、书签、关注数据、标签、备注、同步游标、AI 设置和标签词表，以及 OCR 文字只保存在本机浏览器的扩展存储里，不会发送给开发者。AI 标签和标签建议默认关闭；使用时，所选的公开文字（标签建议还包括当前标签列表）只会发送给你配置的接口。没有统计、广告、追踪，也不需要注册扩展账号。任意标签点两次即可清空；卸载扩展会删除全部本机数据。
 
 需要 Chrome 116 或更新版本。RewindXM 是独立开发的项目，并非 X Corp. 的官方产品，也未获其认可或赞助。
 ```
@@ -98,7 +98,7 @@ The extension has no required host permissions for other sites. With Search text
 ### Optional host permission: AI endpoint
 
 ```
-AI tagging is off by default. The extension declares optional host access for an OpenAI-compatible endpoint that the user enters in AI settings. Chrome requests only that endpoint's host, when the user saves or tests the settings. The endpoint can be any HTTPS host, or localhost or 127.0.0.1 over HTTP for a local model. The user can revoke the grant in chrome://extensions. No AI request is made without an explicit click on AI Tags, and the request contains only the public fields of the items the user chose to process, plus the user's API key in the Authorization header. The developer does not operate the endpoint and does not receive the data.
+AI tagging and tag suggestions are off by default. The extension declares optional host access for the LLM endpoint and/or TypeSafe decision model endpoint the user enters in AI settings. Chrome requests only that endpoint's host when the user saves or tests the active engine, or requests tag suggestions. An endpoint can be any HTTPS host, or localhost or 127.0.0.1 over HTTP for a local model. The user can revoke the grant in chrome://extensions. No AI request is made without an explicit click on AI Tags or Suggest tags with LLM. Tagging requests contain only the public fields of the items the user chose to process, plus the matching endpoint's API key (if set) in the Authorization header. Tag suggestion requests send the public profile fields of up to 24 followed accounts and the current tag list to the LLM endpoint. The developer does not operate the endpoint and does not receive the data.
 ```
 
 ### Remote code
@@ -118,7 +118,7 @@ Leave health, financial and payment, authentication, personal communications, lo
 
 The extension stores these categories locally and does not send them to the developer. It reads the existing X session cookies only to identify the account and authorize requests to X; it does not store passwords or authentication tokens.
 
-AI tagging is opt-in and user-directed. When the user clicks AI Tags, the extension sends the selected public profile fields or post text to the API endpoint the user configured, with the user's API key. The developer does not receive this data and does not operate the endpoint. Generated tags and summaries are stored locally.
+AI tagging and tag suggestions are opt-in and user-directed. When the user clicks AI Tags, the extension sends the selected public profile fields or post text to the active endpoint the user configured, with the matching API key (if set). When the user clicks Suggest tags with LLM, it sends up to 24 followed accounts' public profile fields and the current tag list to the LLM endpoint. The developer does not receive this data and does not operate the endpoint. Generated tags and optional summaries are stored locally.
 
 The stored profile and post fields are public X content. The extension also keeps the numeric X account ID used as a local namespace; it does not store contact details, passwords, or authentication tokens.
 

@@ -58,6 +58,26 @@ body {
 
 .muted { color: var(--muted); margin: 0; }
 
+.group {
+  margin-top: 26px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.group-title {
+  margin: 0 0 6px;
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 800;
+}
+
 .field { display: block; margin-top: 20px; }
 
 .label {
@@ -67,7 +87,8 @@ body {
   font-weight: 700;
 }
 
-input {
+input,
+select {
   width: 100%;
   height: 44px;
   padding: 0 12px;
@@ -78,7 +99,10 @@ input {
   font: inherit;
 }
 
-input:focus {
+select { cursor: pointer; }
+
+input:focus,
+select:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(29, 155, 240, 0.2);
@@ -91,6 +115,89 @@ input:focus {
   color: var(--muted);
   font-size: 13px;
   line-height: 18px;
+}
+
+.tag-count {
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.tag-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 30px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--field);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.tag-remove {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 15px;
+  line-height: 22px;
+  cursor: pointer;
+}
+
+.tag-remove:hover,
+.tag-remove:focus-visible {
+  background: var(--line);
+  color: var(--fg);
+}
+
+.tag-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tag-add {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.tag-add input {
+  flex: 1;
+  min-width: 0;
+}
+
+.tag-add .btn {
+  flex: none;
+  min-height: 44px;
+}
+
+.group .actions {
+  margin-top: 14px;
+}
+
+#tags-status {
+  margin-top: 10px;
+  min-height: 20px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .actions {
@@ -181,5 +288,6 @@ input:focus {
   body { padding: 16px 12px 32px; }
   .card { padding: 20px 16px; border-radius: 14px; }
   .btn { min-height: 44px; }
-  input { height: 48px; font-size: 16px; }
+  input,
+  select { height: 48px; font-size: 16px; }
 }

@@ -62,6 +62,22 @@
       if (op.op === 'clear') out = [];
       else if (op.op === 'upsert' && op.item) out = upsert(out, op.item, collection);
       else if (op.op === 'remove' && op.id != null) out = remove(out, op.id, collection);
+      else if (op.op === 'clearAI' && op.id != null) {
+        const target = collection === 'following' ? keyOfHandle(op.id) : String(op.id || '');
+        if (!target) continue;
+        out = out.map((it) => {
+          if (
+            !it ||
+            idOf(collection, it) !== target ||
+            !Object.prototype.hasOwnProperty.call(it, 'ai')
+          ) {
+            return it;
+          }
+          const next = { ...it };
+          delete next.ai;
+          return next;
+        });
+      }
     }
     return collection === 'items' ? trimHistory(out) : out;
   }
